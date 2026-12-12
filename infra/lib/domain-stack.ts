@@ -16,6 +16,9 @@ import { COPIED_TTL_SECONDS, missingValues, SQUARESPACE_SITE, type DnsRecord } f
 /** CloudFront's fixed hosted zone id for alias records. */
 const CLOUDFRONT_ZONE_ID = "Z2FDTNDATAQYW2";
 
+/** SES bounce (MAIL FROM) subdomain. Not used by any record copied from Squarespace. */
+export const MAIL_FROM_SUBDOMAIN = "mail";
+
 export interface DomainStackProps extends StackProps {
   /** e.g. beardedboardgames.com */
   domainName: string;
@@ -99,7 +102,13 @@ export class DomainStack extends Stack {
 
     // Receipts and sign-in codes from the shop's own domain. SES checks the DKIM records, which only
     // resolve once the nameservers move; until then the store keeps sending from its prismcortex.net name.
-    new EmailIdentity(this, "Mail", { identity: Identity.publicHostedZone(zone) });
+    // The custom MAIL FROM (bounce address) is mail.<domain>, so SPF passes for the shop's own domain
+    // too, not only amazonses.com; Gmail and Outlook trust aligned mail more. CDK adds just two new
+    // records at that name (an MX to SES's feedback server and an SPF TXT); nothing else changes.
+    new EmailIdentity(this, "Mail", {
+      identity: Identity.publicHostedZone(zone),
+      mailFromDomain: `${MAIL_FROM_SUBDOMAIN}.${props.domainName}`,
+    });
 
     new CfnOutput(this, "NameServers", {
       value: Fn.join(" ", zone.hostedZoneNameServers!),
