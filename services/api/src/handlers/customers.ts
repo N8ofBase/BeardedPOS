@@ -13,6 +13,7 @@ import {
 import type { DB } from "@bearded/db";
 import { defineHandler } from "../handler.ts";
 import { audit, likePattern } from "../shared.ts";
+import { giveWelcome } from "./loyalty.ts";
 
 export interface CustomerCard {
   id: string;
@@ -166,7 +167,10 @@ export const getCustomer = defineHandler<{ id: string }, CustomerProfile>({
 });
 
 /** Adds a customer, or updates one when an id is given. */
-export const saveCustomer = defineHandler<{ id?: string; customer: CustomerInput }, { id: string }>({
+export const saveCustomer = defineHandler<
+  { id?: string; customer: CustomerInput },
+  { id: string; welcomeBucks: number }
+>({
   action: "customers.edit",
   async run(trx, ctx, input) {
     const errors = validateCustomer(input.customer);
@@ -194,6 +198,7 @@ export const saveCustomer = defineHandler<{ id?: string; customer: CustomerInput
 
     try {
       let id = input.id;
+      let welcomeBucks = 0;
       if (id) {
         const res = await trx.updateTable("customers").set(values).where("id", "=", id).executeTakeFirst();
         if (res.numUpdatedRows === 0n)
@@ -206,6 +211,8 @@ export const saveCustomer = defineHandler<{ id?: string; customer: CustomerInput
             .returning("id")
             .executeTakeFirstOrThrow()
         ).id;
+        // A new customer is a Beard Buddy right away, with the same welcome gift as joining online.
+        welcomeBucks = await giveWelcome(trx, ctx, id);
       }
       // Ticking "email" again means they agreed again: lift an earlier unsubscribe.
       if (c.emailOptIn && c.email)
@@ -214,7 +221,7 @@ export const saveCustomer = defineHandler<{ id?: string; customer: CustomerInput
           .where("email", "=", normalizeEmail(c.email))
           .where("reason", "=", "unsubscribed")
           .execute();
-      return { id };
+      return { id, welcomeBucks };
     } catch (err) {
       if (isUniqueViolation(err, "customers_phone_per_business"))
         throw new AppError("conflict", "Another customer already has that phone number.", {

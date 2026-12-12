@@ -1,6 +1,6 @@
 import type { Kysely } from "kysely";
 import { beforeEach, describe, expect, it } from "vitest";
-import { receiptText, todayIso, type Ctx } from "@bearded/core";
+import { addedToast, receiptText, todayIso, type Ctx } from "@bearded/core";
 import { ensureDemo, listDemoStaff, withBusiness, type DB } from "@bearded/db";
 import { createTestDb, insertBusiness } from "@bearded/db/test-db";
 import type { TicketInput } from "../src/handlers/register.ts";
@@ -255,5 +255,52 @@ describe("separation between businesses", () => {
       invoke(db, otherCtx, "adjustBucks", { customerId: buddy, bucks: 500, note: "steal" }),
     ).rejects.toThrow(/doesn't exist/);
     expect(await balance()).toBe(480);
+  });
+});
+
+describe("welcome gift at the register", () => {
+  const newCustomer = (name: string, phone: string) => ({
+    name,
+    phone,
+    email: "",
+    street: "",
+    city: "",
+    state: "",
+    zip: "",
+    birthday: "",
+    smsOptIn: false,
+    notes: "",
+  });
+
+  it("gives a customer added at the register 200 Bucks, once", async () => {
+    const r = await invoke(db, cashier, "saveCustomer", {
+      customer: newCustomer("Robin Reyes", "6155550199"),
+    });
+    expect(r.welcomeBucks).toBe(200);
+    expect(await balance(r.id)).toBe(200);
+    // Saving them again is an edit, not a second gift.
+    const again = await invoke(db, cashier, "saveCustomer", {
+      id: r.id,
+      customer: newCustomer("Robin Reyes", "6155550199"),
+    });
+    expect(again.welcomeBucks).toBe(0);
+    expect(await balance(r.id)).toBe(200);
+    expect(addedToast(r.welcomeBucks)).toBe("Customer added as a Beard Buddy with 200 Beard Bucks");
+  });
+
+  it("gives nothing when Beard Buddy is off", async () => {
+    const s = await invoke(db, owner, "getSettings", undefined);
+    await invoke(db, owner, "updateSettings", {
+      name: s.name,
+      brandColor: s.brandColor,
+      logo: s.logo,
+      locationName: s.locationName,
+      taxPercent: "7",
+      loyaltyEnabled: false,
+    });
+    const r = await invoke(db, cashier, "saveCustomer", { customer: newCustomer("Sam Ortiz", "6155550198") });
+    expect(r.welcomeBucks).toBe(0);
+    expect(addedToast(0)).toBe("Customer added");
+    expect((await invoke(db, cashier, "customerBucks", { customerId: r.id })).balance).toBe(0);
   });
 });

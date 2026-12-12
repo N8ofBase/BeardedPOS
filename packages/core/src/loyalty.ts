@@ -8,6 +8,8 @@ export const PROGRAM_NAME = "Beard Buddy";
 export const BUCKS_PER_REWARD = 200;
 export const REWARD_CENTS = 500;
 export const BIRTHDAY_BUCKS = 100;
+/** Joining Beard Buddy (added at the register, or first website sign-in) gives this many Bucks, once. */
+export const WELCOME_BUCKS = 200;
 /** The discount line a reward shows as on the ticket and receipt. */
 export const REWARD_NAME = "Beard Bucks reward";
 
@@ -74,4 +76,11 @@ export function refundBucks(r: RefundBucksInput): { takeBack: number; giveBack: 
 /** "240 Beard Bucks", "1 Beard Buck". */
 export function bucksLabel(n: number): string {
   return `${n.toLocaleString("en-US")} Beard ${Math.abs(n) === 1 ? "Buck" : "Bucks"}`;
+}
+
+/** The note after adding a customer: says when the welcome gift went on their balance. */
+export function addedToast(welcomeBucks: number): string {
+  return welcomeBucks > 0
+    ? `Customer added as a ${PROGRAM_NAME} with ${bucksLabel(welcomeBucks)}`
+    : "Customer added";
 }
