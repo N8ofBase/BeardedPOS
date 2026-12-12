@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Database } from "../src/db.ts";
 import { serve, type HttpEvent } from "../src/lambda.ts";
-import { sesMailer, type SesEmail } from "../src/mailer.ts";
+import { buddyCodeEmail, sesMailer, type SesEmail } from "../src/mailer.ts";
 import { freshDb, makeStore } from "./helpers.ts";
 
 let db: Database;
@@ -51,22 +51,37 @@ describe("Lambda adapter", () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it("sends mail through SES as plain text", async () => {
+  it("sends mail through SES as plain text, with an HTML part when given", async () => {
     const sent: SesEmail[] = [];
-    await sesMailer("Bearded Board Games <no-reply@bbg.prismcortex.net>", async (m) => sent.push(m)).send(
-      "adam@beardedboardgames.com",
-      "Your code",
-      "It works for 10 minutes.",
-    );
-    expect(sent).toEqual([
-      {
-        FromEmailAddress: "Bearded Board Games <no-reply@bbg.prismcortex.net>",
-        Destination: { ToAddresses: ["adam@beardedboardgames.com"] },
-        Content: {
-          Simple: { Subject: { Data: "Your code" }, Body: { Text: { Data: "It works for 10 minutes." } } },
+    const m = sesMailer("Bearded Board Games <no-reply@bbg.prismcortex.net>", async (e) => sent.push(e));
+    await m.send("adam@beardedboardgames.com", "Your code", "It works for 10 minutes.");
+    await m.send("adam@beardedboardgames.com", "Your code", "Text", "<p>Html</p>");
+    expect(sent[0]).toEqual({
+      FromEmailAddress: "Bearded Board Games <no-reply@bbg.prismcortex.net>",
+      Destination: { ToAddresses: ["adam@beardedboardgames.com"] },
+      Content: {
+        Simple: {
+          Subject: { Data: "Your code", Charset: "UTF-8" },
+          Body: { Text: { Data: "It works for 10 minutes.", Charset: "UTF-8" } },
         },
       },
-    ]);
+    });
+    expect(sent[1]!.Content.Simple.Body).toEqual({
+      Text: { Data: "Text", Charset: "UTF-8" },
+      Html: { Data: "<p>Html</p>", Charset: "UTF-8" },
+    });
+  });
+
+  it("writes the Beard Buddy code email with matching text and HTML", () => {
+    const e = buddyCodeEmail("482913", 10, "https://beardedboardgames.com/");
+    expect(e.subject).toBe("Your Beard Buddy code: 482913");
+    for (const part of [e.text, e.html]) {
+      expect(part).toContain("482913");
+      expect(part).toContain("beardedboardgames.com");
+      expect(part).toContain("10 minutes");
+      expect(part).toContain("didn't ask for this code");
+    }
+    expect(e.html).not.toMatch(/<img|<script/i);
   });
 });
 

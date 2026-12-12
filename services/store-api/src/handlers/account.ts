@@ -10,6 +10,7 @@ import {
 } from "@bearded/store-core";
 import type { StoreCtx } from "../context.ts";
 import { withBusiness, type Sql } from "../db.ts";
+import { buddyCodeEmail } from "../mailer.ts";
 import { asObject, HttpError, ok, type ApiRequest, type ApiResponse } from "../http.ts";
 import {
   bucksBalance,
@@ -45,11 +46,8 @@ export async function requestBuddyCode(ctx: StoreCtx, req: ApiRequest): Promise<
   const code = await withBusiness(ctx.db, ctx.config.businessId, (sql) =>
     issueCode(sql, "store_customer_codes", ctx.config.businessId, email),
   );
-  await ctx.mailer.send(
-    email,
-    `Your Beard Buddy code: ${code}`,
-    `Enter it on the Bearded Board Games site to see your Beard Bucks. It works for ${CODE_MINUTES} minutes.`,
-  );
+  const mail = buddyCodeEmail(code, CODE_MINUTES, ctx.config.siteUrl);
+  await ctx.mailer.send(email, mail.subject, mail.text, mail.html);
   const sent: CodeResponse = { sent: true };
   // Offline there's no email, so the code comes back to show on screen.
   return ok(ctx.square.mode === "offline" ? { ...sent, devCode: code } : sent);
