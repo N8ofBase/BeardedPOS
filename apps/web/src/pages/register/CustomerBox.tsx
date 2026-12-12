@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useState } from "react";
 import {
+  addedToast,
   BUCKS_PER_REWARD,
   bucksEarned,
   bucksLabel,
@@ -164,7 +165,7 @@ function Lookup({ onAttach }: { onAttach: (c: RegisterCustomer) => void }) {
 
   const add = useMutation({
     mutationFn: async () => {
-      const { id } = await api.call("saveCustomer", {
+      const { id, welcomeBucks } = await api.call("saveCustomer", {
         customer: {
           name: newName,
           phone: phone ? query : "",
@@ -178,10 +179,10 @@ function Lookup({ onAttach }: { onAttach: (c: RegisterCustomer) => void }) {
           notes: "",
         },
       });
-      return api.call("registerCustomer", { id });
+      return { c: await api.call("registerCustomer", { id }), welcomeBucks };
     },
-    onSuccess: (c) => {
-      toast("Customer added");
+    onSuccess: ({ c, welcomeBucks }) => {
+      toast(addedToast(welcomeBucks));
       onAttach(c);
       setQ("");
       setNewName("");

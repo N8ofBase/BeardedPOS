@@ -12,18 +12,16 @@ export {
   PROGRAM_NAME,
   REWARD_CENTS,
   REWARD_NAME,
+  WELCOME_BUCKS,
 } from "@bearded/core/loyalty";
 
 /** An open checkout keeps its Bucks this long, so the same Bucks can't pay for two orders. */
 export const HOLD_HOURS = 24;
 
-/** Joining Beard Buddy online gives this many Bucks once, ready to use on the first order. */
-export const WELCOME_BUCKS = 200;
-
 /** A web order must be at least this, before tax and rewards, to use Beard Bucks. */
 export const MIN_REWARD_ORDER_CENTS = 2500;
 
-/** The register's kinds (the welcome gift among them, which only the web store gives). */
+/** The register's kinds (the welcome gift among them). */
 export type LedgerKind = RegisterKind;
 
 export const LEDGER_LABEL: Record<LedgerKind, string> = REGISTER_LABEL;

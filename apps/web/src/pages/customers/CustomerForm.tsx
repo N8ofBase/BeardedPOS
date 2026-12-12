@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { formatPhone, validateCustomer, type CustomerInput } from "@bearded/core";
+import { addedToast, formatPhone, validateCustomer, type CustomerInput } from "@bearded/core";
 import type { CustomerProfile } from "@bearded/api";
 import { useSession } from "../../session.tsx";
 import { errorMessage, fieldErrors } from "../../ui/errors.ts";
@@ -96,9 +96,9 @@ function Form({
       await api.call("setCustomerTags", { customerId: r.id, tags });
       return r;
     },
-    onSuccess: ({ id }) => {
+    onSuccess: ({ id, welcomeBucks }) => {
       void qc.invalidateQueries({ queryKey: ["tags"] });
-      toast(profile ? "Customer saved" : "Customer added");
+      toast(profile ? "Customer saved" : addedToast(welcomeBucks));
       void qc.invalidateQueries({ queryKey: ["customers"] });
       void qc.invalidateQueries({ queryKey: ["customer", id] });
       onSaved?.(id);

@@ -105,6 +105,33 @@ describe("one Beard Buddy balance", () => {
     expect(await registerCustomer(address)).toMatchObject({ name: "Pat Buddy", birthday: "1990-03-04" });
   });
 
+  it("gives the welcome gift once: added at the register, then signing in online adds nothing more", async () => {
+    const s = store();
+    const address = email();
+    const owner = await signInOwner(s);
+    const added = await pos<{ id: string; welcomeBucks: number }>(s, owner, "saveCustomer", {
+      customer: {
+        name: "Robin Counter",
+        phone: "",
+        email: address,
+        street: "",
+        city: "",
+        state: "",
+        zip: "",
+        birthday: "",
+        smsOptIn: false,
+        notes: "",
+      },
+    });
+    expect(added.welcomeBucks).toBe(200);
+
+    const jar = await signInBuddy(s, address);
+    expect((await account(s, jar)).balance).toBe(200);
+    const bucks = await pos<CustomerBucks>(s, owner, "customerBucks", { customerId: added.id });
+    expect(bucks.balance).toBe(200);
+    expect(bucks.history).toMatchObject([{ kind: "welcome", bucks: 200, note: "Added at the register" }]);
+  });
+
   it("shares Bucks both ways: the counter's show online, and a website order shows at the counter", async () => {
     const s = store();
     const address = email();

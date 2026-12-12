@@ -5,6 +5,7 @@ import { sql, type Transaction } from "kysely";
 import {
   AppError,
   BIRTHDAY_BUCKS,
+  WELCOME_BUCKS,
   BUCKS_PER_REWARD,
   birthdayGiftDue,
   bucksEarned,
@@ -87,6 +88,30 @@ async function add(
       staff_id: ctx.staffId,
     })
     .execute();
+}
+
+/**
+ * The welcome gift for a customer just added at the register: once per customer (the
+ * loyalty_ledger_welcome_once index), so signing in on the website later gives nothing more.
+ * Returns the Bucks given, 0 when loyalty is off or they already had it.
+ */
+export async function giveWelcome(trx: Trx, ctx: Ctx, customerId: string): Promise<number> {
+  if (!(await loyaltyEnabled(trx, ctx))) return 0;
+  const r = await trx
+    .insertInto("loyalty_ledger")
+    .values({
+      business_id: ctx.businessId,
+      customer_id: customerId,
+      sale_id: null,
+      kind: "welcome",
+      bucks: WELCOME_BUCKS,
+      note: "Added at the register",
+      staff_id: ctx.staffId,
+    })
+    .onConflict((oc) => oc.columns(["business_id", "customer_id"]).where("kind", "=", "welcome").doNothing())
+    .returning("id")
+    .executeTakeFirst();
+  return r ? WELCOME_BUCKS : 0;
 }
 
 /**
