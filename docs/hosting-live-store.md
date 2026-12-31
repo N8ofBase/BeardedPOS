@@ -45,7 +45,7 @@ Cost: about $25 a month (database about $15, NAT instance and its address about 
    another shop or says Square didn't answer, stop: the token is wrong.
 
 4. **Set up the webhook.** Square Developer, the same app, Production, Webhooks, Subscriptions, "Add
-   subscription": the URL in the `SquareWebhookUrl` output, events `payment.updated` and `order.updated`.
+   subscription": the URL in the `SquareWebhookUrl` output, events `payment.updated`, `order.updated` and `refund.updated`.
    Save, then copy its Signature key into the secret in the `SquareWebhookSecretName` output (plain text).
    Square's "Send test event" should answer 200. Until the key is pasted the webhook answers 404, and
    orders are still confirmed by the thank-you page and the catch-up at start.
@@ -125,8 +125,23 @@ register yourself and tap **Find it in Square**: it looks up a card payment of t
 the sale started. Only tap **Cancel card payment** when the customer really didn't pay. A laptop can't
 open the Square app; on a laptop take cash, or ring the sale up on the phone.
 
-Tips added in the Square app go to Square, not into the register's totals. Refunds made in the Square
-app itself aren't seen by the register; refund from the register instead.
+Tips added in the Square app go to Square, not into the register's totals. A register sale refunded
+in the Square app itself isn't seen by the register; refund it from the register instead. Website orders
+are refunded in Square, and their Beard Bucks and royalties are put right on their own.
+
+## Signing in with digits
+
+The register and Behind the Beard share one PIN (4 to 6 digits) per person. Each phone, tablet or computer
+is set up once: sign in on it with an email code, then choose your digits. From then on it asks only for
+digits, in both places. Digits never work on a device that isn't set up. A device not used for 90 days,
+or in a different browser or a home-screen app, needs the email code once more. Lost a device? Settings,
+PIN sign-in, Remove: it's signed out of both.
+
+## Alarms
+
+`alarmEmail` in `infra/cdk.json` gets an email when requests fail, or the database runs short of space or
+connections. After the first deploy AWS sends that address a link to confirm; nothing arrives until it's
+clicked.
 
 ## Items, prices, stock and customers from Square
 

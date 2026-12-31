@@ -8,6 +8,7 @@ import { ensureDemo, listDemoStaff, withBusiness, type DB } from "@bearded/db";
 import { createTestDb } from "@bearded/db/test-db";
 import type { Database } from "../src/db.ts";
 import { runEmailQueue, sesBulkMailer, type SesSend } from "../src/emailQueue.ts";
+import { readSesMessage, recordSesNotice } from "../src/sesEvents.ts";
 import { makeStore, type TestStore } from "./helpers.ts";
 
 let db: Kysely<DB>;
@@ -122,6 +123,33 @@ describe("sending through SES", () => {
   it("really sends the test email", async () => {
     await invoke(db, owner, "sendTestEmail", { subject: "Hi", body: "Hello", to: "n8@example.com" });
     expect(sent.map((s) => s.Destination.ToAddresses)).toEqual([["n8@example.com"]]);
+  });
+});
+
+describe("what SES reports back", () => {
+  const notice = (m: object) => ({ Records: [{ Sns: { Message: JSON.stringify(m) } }] });
+
+  it("stops email to an address that bounced or marked it as spam", async () => {
+    const r = await send();
+    await runEmailQueue(db, businessId, { ...ses, perSecond: 10 }, { sleep: async () => {} });
+    const report = (m: object) => recordSesNotice(store.ctx, notice(m));
+    await report({ eventType: "Bounce", mail: { messageId: "m1" }, bounce: { bounceType: "Permanent" } });
+    await report({ eventType: "Complaint", mail: { messageId: "m2" } });
+    await report({ eventType: "Delivery", mail: { messageId: "m3" } });
+    expect((await statuses(r.id)).map((s) => s.status).sort()).toEqual([
+      "bounced",
+      "complained",
+      "delivered",
+    ]);
+    expect((await send()).queued).toBe(1);
+  });
+
+  it("asks for a bounce again when its email isn't saved yet, and ignores what it can't read", async () => {
+    await expect(
+      recordSesNotice(store.ctx, notice({ eventType: "Bounce", mail: { messageId: "soon" } })),
+    ).rejects.toThrow("not on file yet");
+    expect(readSesMessage("hello")).toBeNull();
+    expect(readSesMessage('{"eventType":"Open","mail":{"messageId":"x"}}')).toBeNull();
   });
 });
 

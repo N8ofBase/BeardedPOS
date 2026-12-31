@@ -38,6 +38,23 @@ export async function bucksBalance(trx: Trx, customerId: string): Promise<number
   return r.n;
 }
 
+/**
+ * Bucks an unpaid website checkout is holding for this customer. The store's tables share the
+ * hosted database; in the demo they aren't there, so nothing is held.
+ */
+export async function webHeld(trx: Trx, customerId: string): Promise<number> {
+  const here = await sql<{ ok: boolean }>`
+    SELECT to_regclass('public.store_orders') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('public.store_customers') AND attname = 'register_customer_id'
+        AND NOT attisdropped) AS ok`.execute(trx);
+  if (!here.rows[0]?.ok) return 0;
+  const held = await sql<{ n: number }>`
+    SELECT coalesce(sum(o.reward_bucks), 0)::int AS n
+    FROM store_orders o JOIN store_customers c ON c.id = o.customer_id
+    WHERE c.register_customer_id = ${customerId} AND o.status = 'open'`.execute(trx);
+  return held.rows[0]?.n ?? 0;
+}
+
 /** The date of the customer's last birthday gift, or null. */
 async function lastGiftOn(trx: Trx, customerId: string): Promise<string | null> {
   const r = await trx
@@ -51,7 +68,10 @@ async function lastGiftOn(trx: Trx, customerId: string): Promise<string | null> 
 }
 
 export interface LoyaltyCard {
+  /** What they can spend now. */
   balance: number;
+  /** Set aside for a website checkout that isn't paid yet. */
+  held?: number;
   /** Paying for a sale today adds the birthday gift. */
   birthdayGiftDue: boolean;
 }
@@ -64,8 +84,10 @@ export async function loyaltyCard(trx: Trx, ctx: Ctx, customerId: string): Promi
     .select("birthday")
     .where("id", "=", customerId)
     .executeTakeFirstOrThrow();
+  const held = await webHeld(trx, customerId);
   return {
-    balance: await bucksBalance(trx, customerId),
+    balance: (await bucksBalance(trx, customerId)) - held,
+    ...(held ? { held } : {}),
     birthdayGiftDue: birthdayGiftDue(c.birthday, await lastGiftOn(trx, customerId)),
   };
 }
@@ -129,7 +151,7 @@ export async function redeemRewards(
   if (!customerId) throw new AppError("invalid", "Add the customer to use their Beard Bucks.");
   if (!(await loyaltyEnabled(trx, ctx))) throw new AppError("invalid", "Beard Buddy is turned off.");
   await trx.selectFrom("customers").select("id").where("id", "=", customerId).forUpdate().execute();
-  const balance = await bucksBalance(trx, customerId);
+  const balance = (await bucksBalance(trx, customerId)) - (await webHeld(trx, customerId));
   const cost = rewards * BUCKS_PER_REWARD;
   if (cost > balance)
     throw new AppError("invalid", `They have ${balance} Beard Bucks, not enough for ${cost}.`);
@@ -275,6 +297,7 @@ export const customerBucks = defineHandler<{ customerId: string }, CustomerBucks
     return {
       enabled: !!card,
       balance: card?.balance ?? (await bucksBalance(trx, customerId)),
+      ...(card?.held ? { held: card.held } : {}),
       birthdayGiftDue: card?.birthdayGiftDue ?? false,
       history,
     };

@@ -1,5 +1,7 @@
 // The hosted register under /api/pos: staff sign-in, calls by handler name with the role from the
 // session, and the store's business set up beside the online store's tables in one database.
+import type { StaffDevice } from "@bearded/store-core";
+import { sha256 } from "../src/handlers/codes.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createDb, ensureStore, migrate as migrateRegister, PGLITE_OPTIONS } from "@bearded/db";
@@ -330,7 +332,7 @@ describe("PIN sign-in", () => {
     const setup = await store.call("POST", "/api/pos/tablet/setup", { name: "Front counter" }, owner);
     expect(setup.status).toBe(200);
     expect(setup.headers!["Set-Cookie"]).toMatch(
-      /^bbg_pos_tablet=[^;]+; Path=\/api\/pos; HttpOnly; SameSite=Strict; Max-Age=\d+; Secure$/,
+      /^bbg_pos_tablet=[^;]+; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=\d+; Secure$/,
     );
     const tablet = { bbg_pos_tablet: cookieOf(setup, "bbg_pos_tablet") };
     const email = `cashier${++n}@bearded.example`;
@@ -461,6 +463,73 @@ describe("PIN sign-in", () => {
     const ownerB = await signInPos(b, "owner@b.example");
     expect((await b.call("POST", "/api/pos/pin", { staffId: cashierId, pin: "9147" }, ownerB)).status).toBe(
       404,
+    );
+  });
+});
+
+describe("digits at Behind the Beard", () => {
+  const cookieOf = (res: { headers?: Record<string, string> }, name: string) =>
+    new RegExp(`${name}=([^;]*)`).exec(res.headers!["Set-Cookie"]!)![1]!;
+  const device = async (store: TestStore, jar: Record<string, string> = {}) =>
+    (await store.call("GET", "/api/staff/device", undefined, jar)).body as StaffDevice;
+
+  it("sets a device up after one email code, then digits open both places on it and nowhere else", async () => {
+    const store = register();
+    const email = "adam@beardedboardgames.com";
+    await pg.query("DELETE FROM staff WHERE lower(email) = $1", [email]);
+    const { rows } = await pg.query<{ id: string }>(
+      "INSERT INTO staff (business_id, name, email, role) VALUES ($1, 'Adam B', $2, 'owner') RETURNING id",
+      [BIZ_A, email],
+    );
+    const adam = rows[0]!.id;
+    const byEmail = await signInStaff(store, email);
+    expect(await device(store, byEmail)).toEqual({ device: null, staff: [], hasPin: false, canSetUp: true });
+    // Needs a PIN, and a sensible one; a stranger can't.
+    expect((await store.call("POST", "/api/staff/device/setup", {}, byEmail)).status).toBe(400);
+    expect((await store.call("POST", "/api/staff/device/setup", { pin: "1111" }, byEmail)).status).toBe(400);
+    expect((await store.call("POST", "/api/staff/device/setup", { pin: "2580" })).status).toBe(401);
+    const setup = await store.call(
+      "POST",
+      "/api/staff/device/setup",
+      { pin: "2580", name: "iPhone" },
+      byEmail,
+    );
+    expect(setup.status).toBe(200);
+    const phone = { bbg_pos_tablet: cookieOf(setup, "bbg_pos_tablet") };
+
+    expect((await device(store, phone)).staff).toContainEqual({ id: adam, name: "Adam B" });
+    expect((await device(store)).staff).toEqual([]);
+    const right = { staffId: adam, pin: "2580" };
+    expect((await store.call("POST", "/api/staff/pin-session", right)).status).toBe(401);
+    const beard = await store.call("POST", "/api/staff/pin-session", right, phone);
+    expect(beard.body).toEqual({ email });
+    const jar = { bbg_staff: cookieOf(beard, "bbg_staff") };
+    expect((await store.call("GET", "/api/staff/me", undefined, jar)).status).toBe(200);
+    expect((await store.call("POST", "/api/pos/pin-session", right, phone)).status).toBe(200);
+
+    // Losing the phone: removing it ends its Behind the Beard session too.
+    await pg.query("DELETE FROM pos_tablets WHERE token_hash = $1", [sha256(phone.bbg_pos_tablet)]);
+    expect((await store.call("GET", "/api/staff/me", undefined, jar)).status).toBe(401);
+    expect((await store.call("POST", "/api/staff/pin-session", right, phone)).status).toBe(401);
+  });
+
+  it("shares the register's lockout, and refuses staff who aren't on the Beard team", async () => {
+    const store = register();
+    const owner = await signInOwner(store);
+    const setup = await store.call("POST", "/api/pos/tablet/setup", {}, owner);
+    const tablet = { bbg_pos_tablet: cookieOf(setup, "bbg_pos_tablet") };
+    const added = (
+      await call(store, owner, "addStaff", { name: "Not Team", email: "nt@else.example", role: "cashier" })
+    ).body as { output: { id: string } };
+    const staffId = added.output.id;
+    await store.call("POST", "/api/pos/pin", { staffId, pin: "2580" }, owner);
+    expect(
+      (await store.call("POST", "/api/staff/pin-session", { staffId, pin: "2580" }, tablet)).status,
+    ).toBe(403);
+    for (let i = 0; i < 5; i++)
+      await store.call("POST", "/api/staff/pin-session", { staffId, pin: "1357" }, tablet);
+    expect((await store.call("POST", "/api/pos/pin-session", { staffId, pin: "2580" }, tablet)).status).toBe(
+      429,
     );
   });
 });

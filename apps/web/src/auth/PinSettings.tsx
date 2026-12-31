@@ -89,6 +89,49 @@ export function PinForm({
   );
 }
 
+/** What to call this device in the list of set-up devices. */
+export function deviceName(ua = navigator.userAgent): string {
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua)) return "iPad";
+  if (/Android/.test(ua)) return "Android";
+  return "Computer";
+}
+
+/** Right after an email sign-in on a new device: choose your digits, and use only those from now on. */
+export function DeviceSetup({ onDone, onLater }: { onDone: () => void; onLater: () => void }) {
+  const { me } = useSession();
+  const pins = usePins();
+  const hasPin = !!pins.data?.includes(me.staff.id);
+  const setUp = useMutation({
+    mutationFn: () => posFetch("tablet/setup", { name: `${me.staff.name}'s ${deviceName()}` }),
+    onSuccess: onDone,
+  });
+  return (
+    <div className="center">
+      <div className="card stack">
+        <h1>{hasPin ? "Use your PIN on this device?" : "Choose your PIN"}</h1>
+        <p className="muted">
+          No more email codes on this device. You'll sign in with just your digits, here and at Behind the
+          Beard.
+        </p>
+        {setUp.isError && <p className="error-box">{errorMessage(setUp.error)}</p>}
+        {pins.isPending ? (
+          <p className="muted">One moment…</p>
+        ) : hasPin ? (
+          <button type="button" className="primary" disabled={setUp.isPending} onClick={() => setUp.mutate()}>
+            Yes, use my PIN here
+          </button>
+        ) : (
+          <PinForm hasPin={false} onSaved={() => setUp.mutate()} />
+        )}
+        <button type="button" className="link" onClick={onLater}>
+          Not now
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Which staff this person may set a PIN for already have one. */
 export function usePins() {
   return useQuery({
@@ -111,7 +154,8 @@ export function MyPinButton() {
       {open && (
         <SlideOver title={hasPin ? "Change my PIN" : "Set my PIN"} onClose={() => setOpen(false)}>
           <p className="muted">
-            On a tablet set up for PINs, tap your name and enter this PIN to sign in. Keep it to yourself.
+            Your digits for the register and Behind the Beard, on devices you've set up. Keep them to
+            yourself.
           </p>
           <PinForm hasPin={hasPin} onSaved={() => setOpen(false)} />
         </SlideOver>

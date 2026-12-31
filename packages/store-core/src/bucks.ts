@@ -1,6 +1,6 @@
 // Beard Buddy online: the register's rules (packages/core/src/loyalty.ts), plus what the store
 // adds on top. A web order can use rewards only when the shopper is signed in.
-import { LEDGER_LABEL as REGISTER_LABEL, rewardsAllowed as registerRewards } from "@bearded/core/loyalty";
+import { LEDGER_LABEL as REGISTER_LABEL } from "@bearded/core/loyalty";
 import type { LedgerKind as RegisterKind } from "@bearded/core/loyalty";
 
 export {
@@ -9,24 +9,19 @@ export {
   BUCKS_PER_REWARD,
   bucksEarned,
   bucksLabel,
+  MIN_REWARD_ORDER_CENTS,
   PROGRAM_NAME,
+  refundBucks,
   REWARD_CENTS,
   REWARD_NAME,
+  rewardsAllowed,
   WELCOME_BUCKS,
 } from "@bearded/core/loyalty";
 
-/** An open checkout keeps its Bucks this long, so the same Bucks can't pay for two orders. */
+/** An unpaid checkout is closed after this long: its Square page stops working, then its Bucks come back. */
 export const HOLD_HOURS = 24;
-
-/** A web order must be at least this, before tax and rewards, to use Beard Bucks. */
-export const MIN_REWARD_ORDER_CENTS = 2500;
 
 /** The register's kinds (the welcome gift among them). */
 export type LedgerKind = RegisterKind;
 
 export const LEDGER_LABEL: Record<LedgerKind, string> = REGISTER_LABEL;
-
-/** The register's rule (one reward per 200 Bucks and per $5), but none below the web order minimum. */
-export function rewardsAllowed(balance: number, subtotalCents: number): number {
-  return subtotalCents < MIN_REWARD_ORDER_CENTS ? 0 : registerRewards(balance, subtotalCents);
-}

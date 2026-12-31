@@ -120,6 +120,38 @@ describe("Square webhook", () => {
     expect((await post(store, { type: "refund.updated", data: { object: {} } })).status).toBe(200);
   });
 
+  it("settles a refund on a paid order, found by its payment, and only on Square's word", async () => {
+    const orderId = await openOrder("SQ-REF");
+    let money = { paidCents: 2500, refundedCents: 0 };
+    const square = Object.assign(squareWithPaid(new Set(["SQ-REF"])), {
+      paymentOrder: async (id: string) => (id === "PAY-REF" ? "SQ-REF" : null),
+      orderMoney: async () => money,
+    });
+    const store = makeStore(db, { square, config });
+    await post(store, paymentEvent("SQ-REF"));
+    const refund = {
+      type: "refund.updated",
+      data: { object: { refund: { payment_id: "PAY-REF", order_id: "RETURN-1" } } },
+    };
+    const back = () =>
+      withBusiness(
+        db,
+        BIZ_A,
+        async (sql) =>
+          (
+            await sql.query<{ refunded_cents: number }>(
+              "SELECT refunded_cents FROM store_orders WHERE id = $1",
+              [orderId],
+            )
+          ).rows[0]!.refunded_cents,
+      );
+    expect((await post(store, refund)).status).toBe(200);
+    expect(await back()).toBe(0);
+    money = { paidCents: 2500, refundedCents: 2500 };
+    expect((await post(store, refund)).status).toBe(200);
+    expect(await back()).toBe(2500);
+  });
+
   it("keeps each business's orders apart", async () => {
     const orderId = await openOrder("SQ-A");
     const other = makeStore(db, {

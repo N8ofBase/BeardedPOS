@@ -20,6 +20,7 @@ import type {
   SiteContent,
   SquareCatalog,
   StaffBuddy,
+  StaffDevice,
   StaffMe,
   StaffSite,
   StaffSquare,
@@ -34,6 +35,11 @@ export interface StaffApi {
   /** Emails a sign-in code (offline, the code comes back to show on screen). */
   requestCode(email: string): Promise<CodeResponse>;
   signIn(email: string, code: string): Promise<StaffMe>;
+  /** Whether this device signs in with digits, and who can. */
+  device(): Promise<StaffDevice>;
+  pinSignIn(staffId: string, pin: string): Promise<StaffMe>;
+  /** Sets this device up for digits; `pin` is left out to keep the one you have. */
+  setUpDevice(name: string, pin?: string): Promise<void>;
   /** Which Square account the store is connected to. */
   square(): Promise<StaffSquare>;
   /** Who is signed in, or null. */
@@ -168,6 +174,9 @@ export function httpStore(fetchFn: Fetch = (url, init) => fetch(url, init)): Sto
           throw e;
         }),
       signOut: async () => void (await call("POST", "/staff/signout", {})),
+      device: () => call("GET", "/staff/device"),
+      pinSignIn: (staffId, pin) => call("POST", "/staff/pin-session", { staffId, pin }),
+      setUpDevice: async (name, pin) => void (await call("POST", "/staff/device/setup", { name, pin })),
       square: () => call("GET", "/staff/square"),
       reviews: (status) => call("GET", `/staff/reviews?status=${status}`),
       moderate: async (reviewId, action) =>

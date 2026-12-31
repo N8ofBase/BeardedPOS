@@ -6,7 +6,9 @@ import {
   bucksEarned,
   bucksLabel,
   formatDate,
+  formatMoney,
   formatPhone,
+  MIN_REWARD_ORDER_CENTS,
   normalizePhone,
   PROGRAM_NAME,
   REWARD_CENTS,
@@ -111,12 +113,17 @@ function Bucks({
   onUseReward,
 }: { loyalty: NonNullable<RegisterCustomer["loyalty"]> } & BucksProps) {
   const left = loyalty.balance - rewards * BUCKS_PER_REWARD;
+  // The $25 minimum is on the ticket before rewards.
+  const under = netCents + rewards * REWARD_CENTS < MIN_REWARD_ORDER_CENTS;
   return (
     <div className="bucks" style={{ display: "grid", gap: 4 }}>
       <span className="small">
         <b>{PROGRAM_NAME}</b> · {bucksLabel(left)}
         {rewards > 0 && <span className="muted"> after this reward</span>}
       </span>
+      {!!loyalty.held && (
+        <span className="muted small">{bucksLabel(loyalty.held)} more held by an open website checkout</span>
+      )}
       {loyalty.birthdayGiftDue && (
         <span className="tag low">Birthday month: +100 Beard Bucks with this sale</span>
       )}
@@ -128,12 +135,14 @@ function Bucks({
           <button
             type="button"
             className="small"
-            disabled={netCents < REWARD_CENTS}
-            title={netCents < REWARD_CENTS ? "The ticket needs at least $5 on it." : undefined}
+            disabled={under || netCents < REWARD_CENTS}
             onClick={onUseReward}
           >
             Use {BUCKS_PER_REWARD} Beard Bucks ($5 off)
           </button>
+          {under && (
+            <span className="muted small">On tickets of {formatMoney(MIN_REWARD_ORDER_CENTS)} or more</span>
+          )}
         </div>
       )}
     </div>

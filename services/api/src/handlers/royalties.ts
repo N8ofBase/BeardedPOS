@@ -288,6 +288,13 @@ export async function royaltyEntries(trx: Trx, from: Date, to: Date): Promise<Ro
     .where("sold_at", "<", to)
     .execute();
 
+  const webRefunded = await trx
+    .selectFrom("web_refund_lines")
+    .select(["product_id as productId", "qty", "amount_cents as amountCents", "cost_cents as costCents"])
+    .where("refunded_at", ">=", from)
+    .where("refunded_at", "<", to)
+    .execute();
+
   return [
     ...sold.map((l) => ({
       productId: l.productId,
@@ -310,6 +317,13 @@ export async function royaltyEntries(trx: Trx, from: Date, to: Date): Promise<Ro
       units: l.qty,
       revenueCents: l.lineTotalCents,
       costCents: l.unitCostCents * l.qty,
+    })),
+    ...webRefunded.map((r) => ({
+      productId: r.productId,
+      saleType: "online" as const,
+      units: -r.qty,
+      revenueCents: -r.amountCents,
+      costCents: -r.costCents,
     })),
   ];
 }

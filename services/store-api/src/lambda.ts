@@ -9,6 +9,9 @@ import { parseCookies, type ApiRequest, type ApiResponse } from "./http.ts";
 import { sesMailer } from "./mailer.ts";
 import { mailer, setMailer, setTerminal } from "@bearded/api";
 import { squareReturnUrl } from "@bearded/core";
+import { closeStaleCheckouts } from "./checkouts.ts";
+import { pruneRates } from "./rateLimit.ts";
+import { isSesNotice, recordSesNotice, type SesNotice } from "./sesEvents.ts";
 import { ensureStore } from "@bearded/db";
 import { withBusiness } from "./db.ts";
 import { openPostgres, type PostgresOptions } from "./postgres.ts";
@@ -197,6 +200,8 @@ export async function hostedContext(env = process.env): Promise<StoreCtx> {
         siteUrl: need("BBG_SITE_URL"),
         send: (input) => ses.send(new SendEmailCommand(input)),
         perSecond: Number(env.SES_PER_SECOND) || DEFAULT_PER_SECOND,
+        // Reports bounces and complaints back to sesEvents.ts.
+        configurationSet: env.SES_CONFIGURATION_SET || undefined,
       }),
     );
   const ctx: StoreCtx = {
@@ -264,17 +269,22 @@ export interface JobEvent {
   job: typeof EMAIL_JOB;
 }
 
-const isJob = (e: HttpEvent | JobEvent): e is JobEvent => (e as JobEvent).job === EMAIL_JOB;
+const isJob = (e: HttpEvent | JobEvent | SesNotice): e is JobEvent => (e as JobEvent).job === EMAIL_JOB;
 
-export async function handler(event: HttpEvent | JobEvent): Promise<HttpResult | null> {
+export async function handler(event: HttpEvent | JobEvent | SesNotice): Promise<HttpResult | null> {
   ready ??= hostedContext().catch((e: unknown) => {
     ready = undefined; // try again on the next request
     throw e;
   });
   if (isJob(event)) {
     const ctx = await ready;
+    // Neither may stop the email queue.
+    await closeStaleCheckouts(ctx).catch((e: unknown) => console.error("closing old checkouts failed", e));
+    await pruneRates(ctx).catch((e: unknown) => console.error("rate limit clean-up failed", e));
     return emailJob(ctx, mailer).then(() => null);
   }
+  // SNS sends it again when this throws.
+  if (isSesNotice(event)) return recordSesNotice(await ready, event).then(() => null);
   try {
     return await serve(await ready, event);
   } catch (e) {

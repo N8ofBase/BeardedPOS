@@ -69,6 +69,18 @@ export interface StaffMe {
   email: string;
 }
 
+/** Signing in to Behind the Beard with digits, on a device set up for them. */
+export interface StaffDevice {
+  /** This device's name, or null when it isn't set up. */
+  device: string | null;
+  /** Who can sign in on it with a PIN. */
+  staff: { id: string; name: string }[];
+  /** The signed-in person has a PIN already (the register's). */
+  hasPin: boolean;
+  /** The signed-in person may set this device up. */
+  canSetUp: boolean;
+}
+
 /** Which Square the store is using: offline (saved catalog), the Sandbox (test money) or live. */
 export interface StaffSquare {
   mode: "offline" | "sandbox" | "live";

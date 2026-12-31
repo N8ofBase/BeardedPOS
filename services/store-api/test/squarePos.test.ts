@@ -113,22 +113,100 @@ describe("SquarePosTerminal", () => {
         orders: [order({ id: "T2" }, { amount_money: { amount: 999 } }), order({ id: "T3" })],
       }),
     });
-    expect(await t.find(2675, since)).toEqual(["T3"]);
+    expect(await t.find(2675, since, "Receipt #7")).toEqual(["T3"]);
     expect(calls[0]!.body).toMatchObject({
       location_ids: [LOC],
       query: { filter: { date_time_filter: { created_at: { start_at: since.toISOString() } } } },
     });
   });
 
-  it("refunds with Square's Refunds API, and says so plainly when Square refuses", async () => {
-    const ok = terminal({ "POST /v2/refunds": () => ({ refund: { id: "R1" } }) });
-    await expect(ok.t.refund("PAY1", 500)).resolves.toEqual({ refundRef: "R1" });
-    expect(ok.calls[0]!.body).toMatchObject({
-      payment_id: "PAY1",
-      amount_money: { amount: 500, currency: "USD" },
+  it("never picks a payment noted for another receipt, and puts this receipt's first", async () => {
+    const { t } = terminal({
+      "POST /v2/orders/search": () => ({
+        orders: [
+          order({ id: "OTHER" }, { note: "Receipt #71" }),
+          order({ id: "PLAIN" }),
+          order({ id: "MINE" }, { note: "Receipt #7" }),
+        ],
+      }),
     });
-    const no = terminal({});
-    await expect(no.t.refund("PAY1", 500)).rejects.toThrow("refund it in the Square app");
+    expect(await t.find(2675, since, "Receipt #7")).toEqual(["MINE", "PLAIN"]);
+  });
+});
+
+/** Square's refunds on one $50 payment. It pays a key once, like the real one. */
+function refundingSquare() {
+  const refunds: { id: string; key: string; reason: string; amount: number }[] = [];
+  let loseAnswer = false;
+  const fetch = async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
+    if (path === "/v2/payments/PAY1") return json({ payment: { refund_ids: refunds.map((r) => r.id) } });
+    const found = refunds.find((r) => path === `/v2/refunds/${r.id}`);
+    if (found)
+      return json({
+        refund: {
+          id: found.id,
+          status: "COMPLETED",
+          reason: found.reason,
+          amount_money: { amount: found.amount },
+        },
+      });
+    if (path === "/v2/refunds") {
+      const b = JSON.parse(String(init.body)) as {
+        idempotency_key: string;
+        reason: string;
+        amount_money: { amount: number };
+      };
+      let r = refunds.find((x) => x.key === b.idempotency_key);
+      if (!r) {
+        r = {
+          id: `R${refunds.length + 1}`,
+          key: b.idempotency_key,
+          reason: b.reason,
+          amount: b.amount_money.amount,
+        };
+        refunds.push(r);
+      }
+      if (loseAnswer) throw new Error("timeout");
+      return json({ refund: { id: r.id, status: "PENDING" } });
+    }
+    return json({ errors: [{ code: "NOT_FOUND" }] }, 404);
+  };
+  const api = new SquareApiStore({ mode: "live", token: "t", locationId: LOC, fetch });
+  return {
+    refunds,
+    lose: (v: boolean) => (loseAnswer = v),
+    t: new SquarePosTerminal({ api, applicationId: "a", callbackUrl: "https://x", retryMs: 0 }),
+  };
+}
+
+describe("refunding a card", () => {
+  it("never pays the same refund twice when Square's answer is lost", async () => {
+    const s = refundingSquare();
+    s.lose(true);
+    await expect(s.t.refund("PAY1", 2500, 0)).rejects.toThrow("may have gone through");
+    s.lose(false);
+    await expect(s.t.refund("PAY1", 2500, 0)).resolves.toEqual({ refundRef: "R1" });
+    expect(s.refunds).toHaveLength(1);
+    // The other half later is its own refund, even for the same amount.
+    await expect(s.t.refund("PAY1", 2500, 2500)).resolves.toEqual({ refundRef: "R2" });
+    expect(s.refunds).toHaveLength(2);
+  });
+
+  it("stops when Square has refunded something the register doesn't know about", async () => {
+    const s = refundingSquare();
+    s.lose(true);
+    await expect(s.t.refund("PAY1", 2500, 0)).rejects.toThrow();
+    s.lose(false);
+    await expect(s.t.refund("PAY1", 1000, 0)).rejects.toThrow("already refunded $25.00");
+    expect(s.refunds).toHaveLength(1);
+  });
+
+  it("says so when Square refuses, or can't be asked first", async () => {
+    const no = terminal({ "GET /v2/payments/PAY1": () => ({ payment: {} }) });
+    await expect(no.t.refund("PAY1", 500, 0)).rejects.toThrow("so nothing was refunded");
+    await expect(terminal({}).t.refund("PAY1", 500, 0)).rejects.toThrow("wasn't started");
   });
 });
 

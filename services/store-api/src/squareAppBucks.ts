@@ -2,7 +2,7 @@
 // about every order; one that isn't a website order, isn't a register sale, and has a customer on it
 // earns that customer's Bucks when they match a register customer by phone, then email (the shop's
 // matching rule). The earning goes in the register's loyalty_ledger, once per Square order.
-// Refunds made in the Square app don't take these Bucks back; staff adjust by hand if needed.
+// Refunds made in the Square app take them back (webRefunds.ts).
 import { BIRTHDAY_BUCKS, birthdayGiftDue, bucksEarned, normalizePhone } from "@bearded/core";
 import type { Sql } from "./db.ts";
 import { registerBucksHere } from "./loyalty.ts";

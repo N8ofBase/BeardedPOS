@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { oldSiteRedirects } from "../../packages/store-core/src/oldSite.ts";
-import { viewerRequestCode } from "../lib/site-request.ts";
+import { API_REQUEST_CODE, viewerRequestCode } from "../lib/site-request.ts";
 
 type Request = { uri: string };
 type Redirect = { statusCode: number; headers: { location: { value: string } } };
@@ -9,6 +9,19 @@ const handler = new Function(`${viewerRequestCode(oldSiteRedirects)}\nreturn han
   request: Request;
 }) => Request | Redirect;
 const run = (uri: string) => handler({ request: { uri } });
+
+describe("api request function", () => {
+  it("says who the visitor is, over anything they sent", () => {
+    const run = new Function(`${API_REQUEST_CODE}\nreturn handler;`)() as (e: object) => {
+      headers: Record<string, { value: string }>;
+    };
+    const out = run({
+      viewer: { ip: "203.0.113.9" },
+      request: { uri: "/api/vip", headers: { "x-bbg-viewer-ip": { value: "fake" } } },
+    });
+    expect(out.headers["x-bbg-viewer-ip"]).toEqual({ value: "203.0.113.9" });
+  });
+});
 
 describe("store site request function", () => {
   it("sends old Squarespace links to their new pages, ignoring case and a trailing slash", () => {

@@ -11,7 +11,6 @@ import {
   BIRTHDAY_BUCKS,
   birthdayGiftDue,
   bucksEarned,
-  HOLD_HOURS,
   type LedgerEntry,
   type LedgerKind,
   type OrderBucks,
@@ -169,7 +168,7 @@ export async function shareDetails(sql: Sql, storeCustomerId: string): Promise<v
 export interface Balance {
   /** What can be spent now. */
   balance: number;
-  /** Held by checkouts opened in the last HOLD_HOURS that aren't paid yet. */
+  /** Held by checkouts that are still open. closeStaleCheckouts() ends old ones, link first. */
   held: number;
 }
 
@@ -179,13 +178,12 @@ export async function bucksBalance(sql: Sql, customerId: string): Promise<Balanc
     `SELECT
        (${
          registerId
-           ? "SELECT coalesce(sum(bucks), 0)::int FROM loyalty_ledger WHERE customer_id = $3"
+           ? "SELECT coalesce(sum(bucks), 0)::int FROM loyalty_ledger WHERE customer_id = $2"
            : "SELECT coalesce(sum(bucks), 0)::int FROM store_loyalty_ledger WHERE customer_id = $1"
        }) AS total,
        (SELECT coalesce(sum(reward_bucks), 0)::int FROM store_orders
-         WHERE customer_id = $1 AND status = 'open' AND reward_bucks > 0
-           AND created_at > now() - make_interval(hours => $2)) AS held`,
-    registerId ? [customerId, HOLD_HOURS, registerId] : [customerId, HOLD_HOURS],
+         WHERE customer_id = $1 AND status = 'open' AND reward_bucks > 0) AS held`,
+    registerId ? [customerId, registerId] : [customerId],
   );
   const { total, held } = rows[0]!;
   return { balance: total - held, held };

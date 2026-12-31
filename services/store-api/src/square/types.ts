@@ -15,6 +15,12 @@ export interface SquareAppSale {
   customer: { email: string | null; phone: string | null } | null;
 }
 
+/** What was paid on a Square order and what has been given back, tax, tips and shipping included. */
+export interface OrderMoney {
+  paidCents: number;
+  refundedCents: number;
+}
+
 /** Everything the store asks of Square. Offline, SnapshotStore answers from a saved catalog. */
 export interface SquareStore {
   readonly mode: SquareMode;
@@ -37,6 +43,12 @@ export interface SquareStore {
   }): Promise<{ url: string; squareOrderId: string | null; paymentLinkId: string | null }>;
   /** Whether Square's order for a checkout has been paid. */
   orderPaid(squareOrderId: string): Promise<boolean>;
+  /** Switches off a checkout's payment page for good. Fine when it's already gone. */
+  deletePaymentLink?(paymentLinkId: string): Promise<void>;
+  /** Paid and refunded so far on an order, from its payments. */
+  orderMoney?(squareOrderId: string): Promise<OrderMoney>;
+  /** The order a payment was for: refund events name the payment. */
+  paymentOrder?(paymentId: string): Promise<string | null>;
   /** Adds the email to Square Customers (no-op when it's already there). */
   upsertCustomer(email: string): Promise<void>;
   /** True when this email paid for a Square order: shown as "Bought from us" on reviews. */

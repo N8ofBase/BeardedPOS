@@ -28,17 +28,17 @@ describe("earning", () => {
 });
 
 describe("rewards", () => {
-  it("allows one per 200 Bucks while the ticket has $5 left for each", () => {
+  it("allows one per 200 Bucks on tickets of $25 or more", () => {
     expect(rewardsAllowed(480, 6499)).toBe(2);
-    expect(rewardsAllowed(480, 899)).toBe(1);
-    expect(rewardsAllowed(480, 499)).toBe(0);
+    expect(rewardsAllowed(480, 2500)).toBe(2);
+    expect(rewardsAllowed(480, 2499)).toBe(0);
     expect(rewardsAllowed(199, 6499)).toBe(0);
     expect(rewardsAllowed(-20, 6499)).toBe(0);
   });
 
   it("takes $5 off per reward after store discounts, before tax", () => {
     const p = priceSale({
-      lines: [line("a", 1299), line("b", 899)],
+      lines: [line("a", 1799), line("b", 899)],
       storeDiscounts: [],
       taxRateMpct: 7000,
       rewards: 1,
@@ -46,18 +46,18 @@ describe("rewards", () => {
     expect(p.discounts).toEqual([
       { name: "Beard Bucks reward", amountCents: 500, lineKey: null, discountId: null },
     ]);
-    // $21.98 − $5.00 = $16.98, tax 7% = $1.19.
-    expect(p).toMatchObject({ discountCents: 500, taxableCents: 1698, taxCents: 119, totalCents: 1817 });
-    expect(p.lines.map((l) => l.discountCents)).toEqual([295, 205]);
+    // $26.98 − $5.00 = $21.98, tax 7% = $1.54.
+    expect(p).toMatchObject({ discountCents: 500, taxableCents: 2198, taxCents: 154, totalCents: 2352 });
+    expect(p.lines.map((l) => l.discountCents)).toEqual([333, 167]);
   });
 
   it("refuses a reward bigger than what's left on the ticket", () => {
     expect(() =>
-      priceSale({ lines: [line("a", 899)], storeDiscounts: [], taxRateMpct: 0, rewards: 2 }),
-    ).toThrow("2 Beard Bucks rewards need at least $10 on the ticket.");
+      priceSale({ lines: [line("a", 2500)], storeDiscounts: [], taxRateMpct: 0, rewards: 6 }),
+    ).toThrow("6 Beard Bucks rewards need at least $30 on the ticket.");
     expect(() =>
-      priceSale({ lines: [line("a", 499)], storeDiscounts: [], taxRateMpct: 0, rewards: 1 }),
-    ).toThrow("A Beard Bucks reward needs at least $5 on the ticket.");
+      priceSale({ lines: [line("a", 2499)], storeDiscounts: [], taxRateMpct: 0, rewards: 1 }),
+    ).toThrow("Beard Bucks work on tickets of $25 or more");
   });
 });
 

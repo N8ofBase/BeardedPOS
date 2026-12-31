@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { CfnOutput, Duration, Fn, RemovalPolicy, SecretValue, Stack, type StackProps } from "aws-cdk-lib";
-import { HttpApi, HttpMethod } from "aws-cdk-lib/aws-apigatewayv2";
+import { CfnStage, HttpApi, HttpMethod } from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import { Certificate, CertificateValidation } from "aws-cdk-lib/aws-certificatemanager";
 import {
@@ -58,13 +58,24 @@ import { CloudFrontTarget } from "aws-cdk-lib/aws-route53-targets";
 import { BlockPublicAccess, Bucket, BucketEncryption } from "aws-cdk-lib/aws-s3";
 import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { Secret } from "aws-cdk-lib/aws-secretsmanager";
-import { EmailIdentity, Identity } from "aws-cdk-lib/aws-ses";
+import { Alarm, ComparisonOperator, Stats, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
+import { SnsAction } from "aws-cdk-lib/aws-cloudwatch-actions";
+import {
+  ConfigurationSet,
+  EmailIdentity,
+  EmailSendingEvent,
+  EventDestination,
+  Identity,
+  SuppressionReasons,
+} from "aws-cdk-lib/aws-ses";
+import { Topic } from "aws-cdk-lib/aws-sns";
+import { EmailSubscription, LambdaSubscription } from "aws-cdk-lib/aws-sns-subscriptions";
 import { Rule, RuleTargetInput, Schedule } from "aws-cdk-lib/aws-events";
 import { LambdaFunction } from "aws-cdk-lib/aws-events-targets";
 import type { Construct } from "constructs";
 import { oldSiteRedirects } from "../../packages/store-core/src/oldSite.ts";
 import { NAT_COMMANDS, NAT_IMAGE_PARAMETER } from "./nat.ts";
-import { viewerRequestCode } from "./site-request.ts";
+import { API_REQUEST_CODE, viewerRequestCode } from "./site-request.ts";
 
 export interface StoreDemoStackProps extends StackProps {
   /** The existing hosted zone, e.g. prismcortex.net. */
@@ -91,6 +102,8 @@ export interface StoreDemoStackProps extends StackProps {
   privateDatabase?: boolean;
   /** Send each staff address an SES verification email (only one stack may own those identities). */
   verifyStaffEmails?: boolean;
+  /** Live store: who hears when something's wrong. AWS emails a link to confirm first. */
+  alarmEmail?: string;
   /** Load the register's (DEMO) sample stock at this count. Left out, the register starts empty. */
   demoStock?: number;
   /**
@@ -300,9 +313,27 @@ export class StoreDemoStack extends Stack {
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["ses:SendEmail"],
-        resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`],
+        resources: [
+          `arn:aws:ses:${this.region}:${this.account}:identity/*`,
+          `arn:aws:ses:${this.region}:${this.account}:configuration-set/*`,
+        ],
       }),
     );
+
+    // What happened to the register's bulk email: SES tells an SNS topic, which calls the Lambda
+    // (services/store-api/src/sesEvents.ts), so bounces and spam complaints stop further email.
+    if (live) {
+      const mailEvents = new Topic(this, "BulkMailEvents", { displayName: "Bearded bulk email reports" });
+      const bulk = new ConfigurationSet(this, "BulkMail", {
+        suppressionReasons: SuppressionReasons.BOUNCES_AND_COMPLAINTS,
+      });
+      bulk.addEventDestination("ToSns", {
+        destination: EventDestination.snsTopic(mailEvents),
+        events: [EmailSendingEvent.DELIVERY, EmailSendingEvent.BOUNCE, EmailSendingEvent.COMPLAINT],
+      });
+      mailEvents.addSubscription(new LambdaSubscription(api));
+      api.addEnvironment("SES_CONFIGURATION_SET", bulk.configurationSetName);
+    }
 
     // Every minute (live store only): scheduled emails that are due start, and queued emails go out
     // through SES.
@@ -324,6 +355,47 @@ export class StoreDemoStack extends Stack {
       methods: [HttpMethod.ANY],
       integration: new HttpLambdaIntegration("StoreApiIntegration", api),
     });
+    // A ceiling for everyone together, far above a busy day, so a flood can't run up the bill or drown
+    // the database. Each visitor's own limits are in services/store-api/src/rateLimit.ts.
+    (httpApi.defaultStage!.node.defaultChild as CfnStage).defaultRouteSettings = {
+      throttlingRateLimit: 50,
+      throttlingBurstLimit: 100,
+    };
+
+    if (live && props.alarmEmail) {
+      const alarms = new Topic(this, "Alarms", { displayName: "Bearded store alarms" });
+      alarms.addSubscription(new EmailSubscription(props.alarmEmail));
+      const tell = (alarm: Alarm) => {
+        alarm.addAlarmAction(new SnsAction(alarms));
+        alarm.addOkAction(new SnsAction(alarms));
+      };
+      const base = { evaluationPeriods: 1, treatMissingData: TreatMissingData.NOT_BREACHING };
+      tell(
+        new Alarm(this, "ServerErrors", {
+          ...base,
+          alarmDescription: "The store or register is failing requests (5 or more in 5 minutes).",
+          metric: httpApi.metricServerError({ period: Duration.minutes(5), statistic: Stats.SUM }),
+          threshold: 5,
+        }),
+      );
+      tell(
+        new Alarm(this, "DatabaseSpace", {
+          ...base,
+          alarmDescription: "The store's database has under 4 GB of its 20 GB left.",
+          metric: db.metricFreeStorageSpace({ period: Duration.minutes(5), statistic: Stats.MINIMUM }),
+          threshold: 4 * 1024 ** 3,
+          comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
+        }),
+      );
+      tell(
+        new Alarm(this, "DatabaseConnections", {
+          ...base,
+          alarmDescription: "The store's database is getting short of connections.",
+          metric: db.metricDatabaseConnections({ period: Duration.minutes(5), statistic: Stats.MAXIMUM }),
+          threshold: 60,
+        }),
+      );
+    }
     // https://<id>.execute-api.<region>.amazonaws.com -> the host part.
     const apiHost = Fn.select(2, Fn.split("/", httpApi.apiEndpoint));
 
@@ -378,6 +450,12 @@ export class StoreDemoStack extends Stack {
       ),
     });
 
+    const apiRequest = new EdgeFunction(this, "ApiRequest", {
+      runtime: FunctionRuntime.JS_2_0,
+      comment: "Tells the store server which visitor is asking",
+      code: FunctionCode.fromInline(API_REQUEST_CODE),
+    });
+
     const distribution = new Distribution(this, "Distribution", {
       defaultBehavior: {
         origin: S3BucketOrigin.withOriginAccessControl(bucket),
@@ -392,6 +470,7 @@ export class StoreDemoStack extends Stack {
           allowedMethods: AllowedMethods.ALLOW_ALL,
           cachePolicy: CachePolicy.CACHING_DISABLED,
           originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+          functionAssociations: [{ function: apiRequest, eventType: FunctionEventType.VIEWER_REQUEST }],
           responseHeadersPolicy: headers,
         },
       },
@@ -436,7 +515,8 @@ export class StoreDemoStack extends Stack {
     });
     new CfnOutput(this, "SquareWebhookUrl", {
       value: webhookUrl,
-      description: "Square Developer, Webhooks: add this URL with payment.updated and order.updated",
+      description:
+        "Square Developer, Webhooks: add this URL with payment.updated, order.updated and refund.updated",
     });
     new CfnOutput(this, "SquareWebhookSecretName", {
       value: webhookKey.secretName,

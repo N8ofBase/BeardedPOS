@@ -49,11 +49,15 @@ export interface PaymentTerminal {
   confirm?(transactionId: string, amountCents: number, since: Date): Promise<ConfirmedCard>;
   /**
    * Hand-off readers: when Square's answer never came back, the transactions of exactly this
-   * amount taken since `since`, newest first, so staff can pick it up instead of charging twice.
+   * amount taken since `since` (never one noted for another receipt), best match first, so staff can pick it up instead of charging twice.
    */
-  find?(amountCents: number, since: Date): Promise<string[]>;
-  /** Refunds part or all of a completed card payment. */
-  refund(providerRef: string, amountCents: number): Promise<{ refundRef: string }>;
+  find?(amountCents: number, since: Date, note: string): Promise<string[]>;
+  /**
+   * Refunds part or all of a completed card payment. `alreadyCents` is what the register has
+   * refunded on this payment before, so trying the same refund again is recognized and never pays
+   * out twice, even when the first answer was lost.
+   */
+  refund(providerRef: string, amountCents: number, alreadyCents: number): Promise<{ refundRef: string }>;
 }
 
 function simRef(prefix: string): string {

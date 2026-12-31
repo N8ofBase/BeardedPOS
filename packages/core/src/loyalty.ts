@@ -7,6 +7,8 @@ import { isIsoDate, todayIso } from "./dates.ts";
 export const PROGRAM_NAME = "Beard Buddy";
 export const BUCKS_PER_REWARD = 200;
 export const REWARD_CENTS = 500;
+/** An order must come to at least this, before tax and rewards, to use Beard Bucks. Web and counter alike. */
+export const MIN_REWARD_ORDER_CENTS = 2500;
 export const BIRTHDAY_BUCKS = 100;
 /** Joining Beard Buddy (added at the register, or first website sign-in) gives this many Bucks, once. */
 export const WELCOME_BUCKS = 200;
@@ -31,8 +33,9 @@ export function bucksEarned(netCents: number): number {
   return netCents > 0 ? Math.floor(netCents / 100) : 0;
 }
 
-/** How many rewards a ticket can take: one per 200 Bucks, each needing $5 left to take off. */
+/** How many rewards an order of this much (before tax and rewards) can take: one per 200 Bucks and per $5, none under $25. */
 export function rewardsAllowed(balance: number, netCents: number): number {
+  if (netCents < MIN_REWARD_ORDER_CENTS) return 0;
   return Math.max(0, Math.min(Math.floor(balance / BUCKS_PER_REWARD), Math.floor(netCents / REWARD_CENTS)));
 }
 

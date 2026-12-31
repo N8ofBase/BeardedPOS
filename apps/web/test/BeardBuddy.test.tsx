@@ -49,11 +49,19 @@ describe("Beard Buddy at the register", () => {
     expect(screen.queryByRole("button", { name: /Use 200 Beard Bucks/ })).toBeNull();
   });
 
-  it("can't use a reward on a ticket under $5", () => {
-    box(buddy(240), 0, 499);
+  it("can't use a reward on a ticket under $25", () => {
+    box(buddy(240), 0, 2499);
     expect(
       (screen.getByRole("button", { name: "Use 200 Beard Bucks ($5 off)" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+    expect(screen.getByText("On tickets of $25.00 or more")).toBeTruthy();
+  });
+
+  it("keeps the $25 minimum on what the ticket was before rewards", () => {
+    box(buddy(440), 1, 2000);
+    expect(
+      (screen.getByRole("button", { name: "Use 200 Beard Bucks ($5 off)" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   it("says when the birthday gift comes with this sale", () => {

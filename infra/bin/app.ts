@@ -109,6 +109,7 @@ if (built("BeardedStore", storeSiteDir) && built("BeardedStore", registerDir))
       ? {}
       : { shopDomain: { zone: domain.zone, name: shopDomainName, primary: shopStage === "live" } }),
     verifyStaffEmails: false,
+    alarmEmail: app.node.tryGetContext("alarmEmail") || undefined,
     terminationProtection: true,
     description:
       "Bearded Board Games live store: site, register, /api Lambda, private Postgres (real Square)",

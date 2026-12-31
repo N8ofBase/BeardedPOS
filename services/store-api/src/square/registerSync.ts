@@ -260,9 +260,14 @@ export async function syncRegister(ctx: StoreCtx, staff: Ctx, apply: boolean): P
   return { ...result, applied: { ...planned.applied, customersToSquare: pushed } };
 }
 
+/** Stock changes sent to Square at once. */
+const SENDS_AT_ONCE = 5;
+
 /**
- * Sends waiting register stock changes to Square's Inventory API, oldest first, in one batch. A
- * failure is counted on each change and tried again next time. Returns how many were sent.
+ * Sends waiting register stock changes to Square's Inventory API, oldest first. Each goes on its own
+ * under its own key, so one whose answer was lost can be sent again without Square counting it
+ * twice, whatever else has joined the queue since. A failure is counted on that change and tried
+ * again next time. Returns how many were sent.
  */
 export async function sendStockToSquare(ctx: StoreCtx): Promise<number> {
   const api = squareApi(ctx);
@@ -270,33 +275,45 @@ export async function sendStockToSquare(ctx: StoreCtx): Promise<number> {
   const locationId = await api.locationId();
   return withBusiness(ctx.pos, ctx.config.businessId, async (trx) => {
     const sends = await waitingStockSends(trx);
-    if (sends.length === 0) return 0;
-    const ids = sends.map((s) => s.id);
-    try {
-      await api.call("POST", "/v2/inventory/changes/batch-create", {
-        // The same changes always get the same key, so a retry after a lost answer isn't counted twice.
-        idempotency_key: createHash("sha256").update(ids.join(",")).digest("hex").slice(0, 45),
-        ignore_unchanged_counts: true,
-        changes: sends.map((s) => ({
-          type: "ADJUSTMENT",
-          adjustment: {
-            catalog_object_id: s.squareVariationId,
-            location_id: locationId,
-            quantity: String(Math.abs(s.qtyChange)),
-            // A sale leaves the shelf as sold; anything coming in (received, returned) goes in stock.
-            from_state: s.qtyChange < 0 ? "IN_STOCK" : "NONE",
-            to_state: s.qtyChange < 0 ? "SOLD" : "IN_STOCK",
-            occurred_at: s.createdAt.toISOString(),
-          },
-        })),
-      });
-      await markStockSends(trx, ids, null);
-      return ids.length;
-    } catch (e) {
-      console.error("square stock send failed", e);
-      await markStockSends(trx, ids, e instanceof Error ? e.message : String(e));
-      return 0;
+    let sent = 0;
+    for (let i = 0; i < sends.length; i += SENDS_AT_ONCE) {
+      const batch = sends.slice(i, i + SENDS_AT_ONCE);
+      const results = await Promise.allSettled(
+        batch.map((s) =>
+          api.call("POST", "/v2/inventory/changes/batch-create", {
+            idempotency_key: s.id,
+            ignore_unchanged_counts: true,
+            changes: [
+              {
+                type: "ADJUSTMENT",
+                adjustment: {
+                  catalog_object_id: s.squareVariationId,
+                  location_id: locationId,
+                  quantity: String(Math.abs(s.qtyChange)),
+                  // A sale leaves the shelf as sold; anything coming in (received, returned) goes in stock.
+                  from_state: s.qtyChange < 0 ? "IN_STOCK" : "NONE",
+                  to_state: s.qtyChange < 0 ? "SOLD" : "IN_STOCK",
+                  occurred_at: s.createdAt.toISOString(),
+                },
+              },
+            ],
+          }),
+        ),
+      );
+      for (const [n, r] of results.entries()) {
+        const id = batch[n]!.id;
+        if (r.status === "fulfilled") {
+          await markStockSends(trx, [id], null);
+          sent++;
+        } else {
+          console.error("square stock send failed", r.reason);
+          await markStockSends(trx, [id], r.reason instanceof Error ? r.reason.message : String(r.reason));
+        }
+      }
+      // Square is down: leave the rest for next time instead of waiting on each one.
+      if (results.every((r) => r.status === "rejected")) break;
     }
+    return sent;
   });
 }
 

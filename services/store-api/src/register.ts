@@ -13,7 +13,7 @@ import { sendStockToSquare, squareApi, syncRegister, syncStatus } from "./square
 import { asObject, HttpError, ok, type ApiRequest, type ApiResponse } from "./http.ts";
 import {
   CODE_MINUTES,
-  issueCode,
+  issueCodeQuietly,
   newToken,
   readEmail,
   sha256,
@@ -34,11 +34,17 @@ export interface PosError {
   fields: Record<string, string>;
 }
 
-/** A register cookie: only ever sent to /api/pos, never readable by the page. */
-export function posCookie(ctx: StoreCtx, name: string, token: string, maxAgeSeconds: number): string {
+/** A register cookie: only ever sent to /api/pos unless said otherwise, never readable by the page. */
+export function posCookie(
+  ctx: StoreCtx,
+  name: string,
+  token: string,
+  maxAgeSeconds: number,
+  path = "/api/pos",
+): string {
   return [
     `${name}=${token}`,
-    "Path=/api/pos",
+    `Path=${path}`,
     "HttpOnly",
     "SameSite=Strict",
     `Max-Age=${maxAgeSeconds}`,
@@ -82,7 +88,9 @@ async function requestCode(ctx: StoreCtx, req: ApiRequest): Promise<ApiResponse>
   const email = readEmail(asObject(req.body));
   const { businessId } = ctx.config;
   const code = await withBusiness(ctx.db, businessId, async (sql) =>
-    (await activeStaffByEmail(sql, email)) ? issueCode(sql, "pos_staff_codes", businessId, email) : null,
+    (await activeStaffByEmail(sql, email))
+      ? issueCodeQuietly(sql, "pos_staff_codes", businessId, email)
+      : null,
   );
   if (code)
     await ctx.mailer.send(email, `Your register code: ${code}`, `It works for ${CODE_MINUTES} minutes.`);

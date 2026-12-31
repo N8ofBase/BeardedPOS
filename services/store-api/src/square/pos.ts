@@ -4,7 +4,7 @@
 // register counts it as paid, confirm() asks Square's Orders API about that transaction: a paid
 // card payment, exactly this amount, at our location, taken after the hand-off started. Refunds go
 // through Square's Refunds API. The access token stays on the server.
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { AppError, formatMoney } from "@bearded/core";
 import { handoffRef, type ConfirmedCard, type PaymentTerminal, type TerminalCharge } from "@bearded/api";
 import { SquareApiError, type SquareApiStore } from "./live.ts";
@@ -16,6 +16,8 @@ interface Money {
 interface Tender {
   id?: string;
   type?: string;
+  /** The register's hand-offs put "Receipt #12" here. */
+  note?: string;
   amount_money?: Money;
   tip_money?: Money;
   card_details?: { status?: string };
@@ -64,6 +66,19 @@ export function orderProblem(
     return `Square took ${formatMoney(paid)}, not ${formatMoney(expect.amountCents)}. Refund it in the Square app and charge again.`;
   if (!card.id) return "Square didn't give that card payment an id.";
   return null;
+}
+
+const RECEIPT_NOTE = /^Receipt #\d+(?!\d)/;
+
+/** The receipt a Square payment was noted for ("Receipt #12"), or null when it has no such note. */
+export const notedReceipt = (order: PosOrder): string | null =>
+  (order.tenders ?? []).map((t) => RECEIPT_NOTE.exec(t.note ?? "")?.[0]).find((r) => !!r) ?? null;
+
+interface SquareRefund {
+  id?: string;
+  status?: string;
+  reason?: string;
+  amount_money?: Money;
 }
 
 // No constructor parameter properties: the store's code runs on Node's type stripping too.
@@ -121,7 +136,7 @@ export class SquarePosTerminal implements PaymentTerminal {
     return { paymentRef: order.tenders!.find((t) => t.type === "CARD")!.id! };
   }
 
-  async find(amountCents: number, since: Date): Promise<string[]> {
+  async find(amountCents: number, since: Date, note: string): Promise<string[]> {
     const locationId = await this.opts.api.locationId();
     const r = await this.opts.api.call<{ orders?: PosOrder[] }>("POST", "/v2/orders/search", {
       location_ids: [locationId],
@@ -134,27 +149,85 @@ export class SquarePosTerminal implements PaymentTerminal {
       },
       limit: 50,
     });
-    return (r.orders ?? [])
-      .filter((o) => orderProblem(o, { amountCents, locationId, since }) === null)
-      .map((o) => o.id);
+    // Two devices can each take the same amount at once: a payment noted for another receipt is
+    // never this one, and one noted for this receipt comes first.
+    const mine = notedReceipt({ id: "", tenders: [{ note }] });
+    const matches = (r.orders ?? []).filter((o) => {
+      const noted = notedReceipt(o);
+      return (!noted || noted === mine) && orderProblem(o, { amountCents, locationId, since }) === null;
+    });
+    return [...matches.filter((o) => notedReceipt(o)), ...matches.filter((o) => !notedReceipt(o))].map(
+      (o) => o.id,
+    );
   }
 
-  async refund(paymentRef: string, amountCents: number): Promise<{ refundRef: string }> {
+  /**
+   * Square is asked first what it has already refunded on this payment. The same refund tried again
+   * (its answer was lost, or our own save failed after it) is found by its reference and reused; a
+   * refund the register doesn't know about stops everything, rather than paying out a second time.
+   */
+  async refund(
+    paymentRef: string,
+    amountCents: number,
+    alreadyCents: number,
+  ): Promise<{ refundRef: string }> {
+    const key = createHash("sha256")
+      .update(`${paymentRef}:${alreadyCents}:${amountCents}`)
+      .digest("hex")
+      .slice(0, 32);
+    const reason = `Refund from the register, ref ${key}`;
+    const { api } = this.opts;
     try {
-      const r = await this.opts.api.call<{ refund?: { id?: string } }>("POST", "/v2/refunds", {
-        idempotency_key: randomUUID(),
+      const { payment } = await api.call<{ payment?: { refund_ids?: string[] } }>(
+        "GET",
+        `/v2/payments/${encodeURIComponent(paymentRef)}`,
+      );
+      let atSquare = 0;
+      for (const id of payment?.refund_ids ?? []) {
+        const { refund } = await api.call<{ refund?: SquareRefund }>(
+          "GET",
+          `/v2/refunds/${encodeURIComponent(id)}`,
+        );
+        if (!refund || refund.status === "FAILED" || refund.status === "REJECTED") continue;
+        if (refund.reason === reason) return { refundRef: id };
+        atSquare += refund.amount_money?.amount ?? 0;
+      }
+      if (atSquare > alreadyCents)
+        throw new AppError(
+          "conflict",
+          `Square already refunded ${formatMoney(atSquare - alreadyCents)} on this card payment that the register doesn't have. Check this payment in the Square app. Nothing more was refunded.`,
+        );
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      console.error("square refund check failed", e);
+      throw new AppError(
+        "invalid",
+        "Square didn't answer, so this refund wasn't started. Try the same refund again in a minute.",
+      );
+    }
+    try {
+      const r = await api.call<{ refund?: SquareRefund }>("POST", "/v2/refunds", {
+        // The same refund always gets the same key, so Square pays it once however often it's sent.
+        idempotency_key: key,
         payment_id: paymentRef,
         amount_money: { amount: amountCents, currency: this.opts.currency ?? "USD" },
-        reason: "Refund from the register",
+        reason,
       });
+      if (r.refund?.status === "FAILED" || r.refund?.status === "REJECTED")
+        throw new SquareApiError(400, [r.refund.status], "Square turned the refund down.");
       if (!r.refund?.id) throw new Error("Square answered without a refund id.");
       return { refundRef: r.refund.id };
     } catch (e) {
       console.error("square refund failed", e);
-      // Nothing is saved when this throws: the refund is all or nothing.
+      // Square said no: nothing went back. Anything else (a timeout, a 500) may have gone through.
+      if (e instanceof SquareApiError && e.status < 500)
+        throw new AppError(
+          "invalid",
+          "Square didn't take the refund, so nothing was refunded. Try again, or refund it in the Square app.",
+        );
       throw new AppError(
-        "invalid",
-        "Square didn't take the refund, so nothing was refunded. Try again, or refund it in the Square app.",
+        "conflict",
+        "Square didn't confirm the refund. It may have gone through. Try the same items again here: the same refund is never paid twice. Don't refund it in the Square app too.",
       );
     }
   }

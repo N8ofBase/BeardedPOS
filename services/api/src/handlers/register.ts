@@ -618,10 +618,14 @@ export const findCardHandoff = defineHandler<{ paymentId: string }, PaymentResul
   async run(trx, ctx, { paymentId }) {
     const p = await pendingHandoff(trx, { paymentId });
     if (p.status !== "pending") return result(trx, p.sale_id, p.id, settled(p.status));
-    await openSale(trx, p.sale_id);
+    const sale = await openSale(trx, p.sale_id);
     if (!terminal.find)
       throw new AppError("invalid", "This register's card reader doesn't use the Square app.");
-    for (const transactionId of await terminal.find(p.amount_cents, handoffSince(p.created_at))) {
+    for (const transactionId of await terminal.find(
+      p.amount_cents,
+      handoffSince(p.created_at),
+      `Receipt #${sale.receipt_number}`,
+    )) {
       try {
         return await completeHandoff(trx, ctx, p, transactionId);
       } catch (e) {
@@ -707,7 +711,8 @@ export const cancelSale = defineHandler<{ saleId: string; reason?: string }, { r
       if (p.status === "pending") {
         await trx.updateTable("payments").set({ status: "canceled" }).where("id", "=", p.id).execute();
       } else if (p.status === "completed") {
-        if (p.method === "card" && p.provider_ref) await terminal.refund(p.provider_ref, p.amount_cents);
+        if (p.method === "card" && p.provider_ref)
+          await terminal.refund(p.provider_ref, p.amount_cents, p.refunded_cents);
         await trx
           .updateTable("payments")
           .set({ status: "refunded", refunded_cents: p.amount_cents })
