@@ -60,6 +60,15 @@ describe("Behind the Beard sign-in", () => {
     expect(again.status).toBe(401);
   });
 
+  it("answers staff the same as strangers once an email has had its codes for the hour", async () => {
+    const store = makeStore(db, {
+      square: Object.assign(new SnapshotStore(), { mode: "live" as const }),
+    });
+    const ask = () => store.call("POST", "/api/staff/code", { email: "many@prismcortex.net" });
+    for (let i = 0; i < 7; i++) expect(await ask()).toMatchObject({ status: 200, body: { sent: true } });
+    expect(store.mail).toHaveLength(5);
+  });
+
   it("locks a code after five wrong tries", async () => {
     const store = makeStore(db);
     const email = "lock@prismcortex.net";

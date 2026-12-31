@@ -22,6 +22,7 @@ import {
 } from "../loyalty.ts";
 import { CODE_MINUTES, issueCode, newToken, readEmail, sha256, useCode, wrongCode } from "./codes.ts";
 import { requireStaff } from "./staff.ts";
+import { closeStaleCheckouts } from "../checkouts.ts";
 
 export const BUDDY_COOKIE = "bbg_buddy";
 const SESSION_DAYS = 30;
@@ -132,6 +133,8 @@ function birthdayLocked(birthday: string | null, setOn: string | null, today: st
 }
 
 export async function getAccount(ctx: StoreCtx, req: ApiRequest): Promise<ApiResponse> {
+  const shopper = await withBusiness(ctx.db, ctx.config.businessId, (sql) => currentCustomer(sql, req));
+  if (shopper) await closeStaleCheckouts(ctx, shopper);
   return ok(
     await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
       const id = await currentCustomer(sql, req);

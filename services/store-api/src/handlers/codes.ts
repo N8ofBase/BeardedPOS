@@ -46,8 +46,25 @@ export async function issueCode(
   return code;
 }
 
+/** For staff: null instead of an error when the email has had its codes for the hour, so nobody can tell who is staff. */
+export async function issueCodeQuietly(
+  sql: Sql,
+  table: CodeTable,
+  businessId: string,
+  email: string,
+): Promise<string | null> {
+  try {
+    return await issueCode(sql, table, businessId, email);
+  } catch (e) {
+    if (!(e instanceof HttpError)) throw e;
+    console.warn(`${table}: a staff email has asked for its limit of codes this hour`);
+    return null;
+  }
+}
+
 /**
- * Uses up the email's latest code if it matches. A wrong try is counted, so the caller must let the
+ * Uses up the email's latest code if it matches. The code's row is locked while it's checked, so
+ * guesses sent all at once are still counted one by one. A wrong try is counted, so the caller must let the
  * transaction commit and throw wrongCode() after it when this returns false.
  */
 export async function useCode(sql: Sql, table: CodeTable, email: string, raw: unknown): Promise<boolean> {
@@ -55,7 +72,7 @@ export async function useCode(sql: Sql, table: CodeTable, email: string, raw: un
   const { rows } = await sql.query<{ id: string; code_hash: string; attempts: number }>(
     `SELECT id, code_hash, attempts FROM ${table}
      WHERE email = $1 AND used_at IS NULL AND expires_at > now()
-     ORDER BY created_at DESC LIMIT 1`,
+     ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
     [email],
   );
   const row = rows[0];

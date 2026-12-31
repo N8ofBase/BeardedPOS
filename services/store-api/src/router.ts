@@ -32,6 +32,8 @@ import {
   signOut,
   staffReviews,
 } from "./handlers/staff.ts";
+import { setUpStaffDevice, staffDevice, staffPinSignIn } from "./handlers/staffDevice.ts";
+import { checkRate } from "./rateLimit.ts";
 import { getStats } from "./handlers/stats.ts";
 import { playGame } from "./handlers/play.ts";
 import { handleRegister } from "./register.ts";
@@ -66,6 +68,9 @@ const ROUTES: Route[] = [
   ["POST", /^\/api\/staff\/code$/, requestCode],
   ["POST", /^\/api\/staff\/session$/, signIn],
   ["GET", /^\/api\/staff\/me$/, me],
+  ["GET", /^\/api\/staff\/device$/, staffDevice],
+  ["POST", /^\/api\/staff\/device\/setup$/, setUpStaffDevice],
+  ["POST", /^\/api\/staff\/pin-session$/, staffPinSignIn],
   ["GET", /^\/api\/staff\/square$/, squareAccount],
   ["POST", /^\/api\/staff\/signout$/, signOut],
   ["GET", /^\/api\/staff\/reviews$/, staffReviews],
@@ -101,6 +106,7 @@ export async function handle(ctx: StoreCtx, req: ApiRequest): Promise<ApiRespons
   )
     return { status: 415, body: { error: "Send JSON." } };
   try {
+    await checkRate(ctx, req);
     if (!route) return (await handleRegister(ctx, req))!;
     const id = decodeURIComponent(route[1].exec(req.path)?.[1] ?? "");
     return await route[2](ctx, req, id);

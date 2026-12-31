@@ -22,6 +22,7 @@ import type { StoreCtx } from "../context.ts";
 import { withBusiness, type Sql } from "../db.ts";
 import { asObject, HttpError, ok, type ApiRequest, type ApiResponse } from "../http.ts";
 import { bucksBalance, lockBucks, orderBucks, settlePaidOrder, storeToday } from "../loyalty.ts";
+import { closeStaleCheckouts } from "../checkouts.ts";
 import { takeRegisterStock } from "../registerStock.ts";
 import { currentCustomer } from "./account.ts";
 
@@ -96,6 +97,9 @@ export async function checkout(ctx: StoreCtx, req: ApiRequest): Promise<ApiRespo
     typeof body.visitorId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(body.visitorId) ? body.visitorId : null;
   const { businessId } = ctx.config;
   const subtotalCents = subtotal(lines);
+  // An old checkout of theirs may still hold Bucks they'd like to use here.
+  const shopper = await withBusiness(ctx.db, businessId, (sql) => currentCustomer(sql, req));
+  if (shopper) await closeStaleCheckouts(ctx, shopper);
   const order = await withBusiness(ctx.db, businessId, async (sql) => {
     const customerId = await currentCustomer(sql, req);
     let email: string | undefined;
@@ -196,11 +200,11 @@ async function loadOrder(sql: Sql, id: string): Promise<OrderView> {
 /**
  * Marks an order paid once, and in the same transaction writes its Beard Bucks and takes its items
  * off the register's shelf. Square's webhook calls this when hosted; the thank-you page check and the
- * offline preview page do too.
+ * offline preview page do too. A checkout we had closed still counts if Square took the money.
  */
 export async function markPaid(sql: Sql, id: string, today: string): Promise<boolean> {
   const { rows } = await sql.query<{ id: string }>(
-    "UPDATE store_orders SET status = 'paid', paid_at = now() WHERE id = $1 AND status = 'open' RETURNING id",
+    "UPDATE store_orders SET status = 'paid', paid_at = now() WHERE id = $1 AND status IN ('open', 'cancelled') RETURNING id",
     [id],
   );
   if (rows.length === 0) return false;
@@ -233,7 +237,7 @@ export async function getOrderStatus(ctx: StoreCtx, req: ApiRequest, id: string)
   });
   if (!order) throw new HttpError(404, "We couldn’t find that order.");
   let status = order.status;
-  if (status === "open" && order.square_order_id) {
+  if (status !== "paid" && order.square_order_id) {
     let paid = false;
     try {
       paid = await ctx.square.orderPaid(order.square_order_id);
@@ -264,7 +268,8 @@ export async function payPreviewOrder(ctx: StoreCtx, id: string): Promise<ApiRes
   offlineOnly(ctx);
   return ok(
     await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
-      await loadOrder(sql, id);
+      if ((await loadOrder(sql, id)).status === "cancelled")
+        throw new HttpError(409, "This checkout has ended. Go back to your cart to start a new one.");
       await markPaid(sql, id, storeToday(ctx.now()));
       return loadOrder(sql, id);
     }),

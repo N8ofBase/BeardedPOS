@@ -126,15 +126,15 @@ describe("rewards", () => {
     const s = await pay(
       ticket(
         [
-          ["0003", 1],
+          ["0003", 2],
           ["0004", 1],
         ],
         { rewards: 2 },
       ),
     );
-    // $21.98 − $10.00 = $11.98, tax 84¢.
-    expect(s).toMatchObject({ discountCents: 1000, taxCents: 84, totalCents: 1282 });
-    expect(await balance()).toBe(480 - 400 + 11);
+    // $34.97 − $10.00 = $24.97, tax $1.75.
+    expect(s).toMatchObject({ discountCents: 1000, taxCents: 175, totalCents: 2672 });
+    expect(await balance()).toBe(480 - 400 + 24);
     const r = await invoke(db, cashier, "getSale", { id: s.saleId });
     expect(r.discounts).toEqual([{ name: "Beard Bucks reward ×2", amountCents: 1000, note: null }]);
     expect(receiptText(r)).toContain("Used 400 Beard Bucks");
@@ -145,7 +145,7 @@ describe("rewards", () => {
       "They have 480 Beard Bucks, not enough for 600.",
     );
     await expect(invoke(db, cashier, "startCheckout", ticket([["0004", 1]], { rewards: 2 }))).rejects.toThrow(
-      /need at least \$10/,
+      /\$25 or more/,
     );
     await expect(
       invoke(db, cashier, "startCheckout", ticket([["0001", 1]], { rewards: 1, customerId: null })),

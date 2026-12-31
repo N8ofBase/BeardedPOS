@@ -1,8 +1,9 @@
-// Behind the Beard: the staff page. Sign in with a one-time code, then approve reviews, read store
+// Behind the Beard: the staff page. Sign in with your digits (or, on a new device, an emailed code), then approve reviews, read store
 // stats, change the site's words and pictures, and sort through what to keep from the old site. Hidden from shoppers: no links to it, no tracking, and search engines are told to skip it.
 import { useEffect, useState, type FormEvent } from "react";
 import type { StaffMe, StaffSquare } from "@bearded/store-core";
 import { errorText, looksLikeEmail, useStore, type Loadable } from "../api/store.ts";
+import { DigitSetup, DigitSignIn } from "./Digits.tsx";
 import { BuddiesTab } from "./BuddiesTab.tsx";
 import { OldSiteTab } from "./OldSiteTab.tsx";
 import { ReviewsTab } from "./ReviewsTab.tsx";
@@ -37,7 +38,7 @@ export function BehindTheBeard() {
       {me.state === "loading" && <p>Checking who you are…</p>}
       {me.state === "failed" && <p>We couldn’t reach the store server. Refresh the page to try again.</p>}
       {me.state === "ready" && !me.value && (
-        <SignIn onSignedIn={(value) => setMe({ state: "ready", value })} />
+        <DigitSignIn EmailSignIn={SignIn} onSignedIn={(value) => setMe({ state: "ready", value })} />
       )}
       {me.state === "ready" && me.value && (
         <SignedIn
@@ -96,6 +97,7 @@ function SignedIn({ me, onSignedOut }: { me: StaffMe; onSignedOut: () => void })
           Sign out
         </button>
       </div>
+      <DigitSetup />
       <div className="tabs" role="tablist" aria-label="Behind the Beard">
         {tabs.map(([key, label]) => (
           <button

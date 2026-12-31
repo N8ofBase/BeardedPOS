@@ -15,6 +15,7 @@ const json = (status: number, body: unknown) =>
 /** A small /api/pos: one staff email and code, and a session flag in place of the cookie. */
 function fakeServer(opts: { tablet?: boolean } = {}) {
   let signedIn = false;
+  let setUp = !!opts.tablet;
   const calls: { path: string; body: unknown }[] = [];
   const fetch = vi.fn(async (url: string, init: RequestInit) => {
     const path = url.replace(/^\/api\/pos\//, "");
@@ -30,7 +31,7 @@ function fakeServer(opts: { tablet?: boolean } = {}) {
     if (path === "tablet")
       return json(
         200,
-        opts.tablet
+        setUp
           ? { tablet: { name: "Front counter" }, staff: [{ id: "s-robin", name: "Robin" }] }
           : { tablet: null, staff: [] },
       );
@@ -45,6 +46,11 @@ function fakeServer(opts: { tablet?: boolean } = {}) {
       return json(200, { signedIn: false });
     }
     if (!signedIn) return json(401, { error: "Sign in to use the register." });
+    if (path === "pin") return json(200, { saved: true });
+    if (path === "tablet/setup") {
+      setUp = true;
+      return json(200, { tablet: { name: "x" } });
+    }
     if (path === "call/me") return json(200, { output: meFor("owner") });
     return json(404, { error: "Not found.", code: "not_found", fields: {} });
   });
@@ -53,6 +59,7 @@ function fakeServer(opts: { tablet?: boolean } = {}) {
 
 let server: ReturnType<typeof fakeServer>;
 beforeEach(() => {
+  sessionStorage.clear();
   server = fakeServer();
   vi.stubGlobal("fetch", server.fetch);
 });
@@ -86,6 +93,7 @@ describe("hosted register", () => {
   it("signs in with an emailed code and shows the test banner, with no demo reset", async () => {
     renderHosted();
     await signIn();
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     expect(await screen.findByText(/Test register/)).toBeTruthy();
     expect(screen.queryByText("Reset demo")).toBeNull();
     expect(screen.queryByText("Switch role")).toBeNull();
@@ -94,6 +102,18 @@ describe("hosted register", () => {
       email: "n8gr8@prismcortex.net",
       code: "123456",
     });
+  });
+
+  it("after the first email sign-in, takes digits and never needs the email again on this device", async () => {
+    renderHosted();
+    await signIn();
+    expect(await screen.findByRole("heading", { name: "Choose your PIN" })).toBeTruthy();
+    fireEvent.change(await screen.findByLabelText(/^PIN/), { target: { value: "2580" } });
+    fireEvent.change(screen.getByLabelText("Same PIN again"), { target: { value: "2580" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set PIN" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Lock" }));
+    expect(await screen.findByRole("heading", { name: "Who's at the register?" })).toBeTruthy();
+    expect(server.calls.find((c) => c.path === "pin")?.body).toEqual({ pin: "2580" });
   });
 
   it("shows the server's sentence for a wrong code", async () => {
@@ -105,6 +125,7 @@ describe("hosted register", () => {
   it("signs out back to the sign-in screen", async () => {
     renderHosted();
     await signIn();
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     fireEvent.click((await screen.findAllByRole("button", { name: "Sign out" }))[0]!);
     expect(await screen.findByRole("heading", { name: "Sign in to the register" })).toBeTruthy();
     expect(server.calls.some((c) => c.path === "signout")).toBe(true);

@@ -9,6 +9,7 @@ import {
 } from "@bearded/store-core";
 import type { StoreCtx } from "../context.ts";
 import { withBusiness, type Sql } from "../db.ts";
+import { currentCustomer } from "./account.ts";
 import { asObject, HttpError, ok, type ApiRequest, type ApiResponse } from "../http.ts";
 
 type VipSource = "band" | "popup" | "review";
@@ -98,7 +99,16 @@ export async function submitReview(ctx: StoreCtx, req: ApiRequest): Promise<ApiR
   const first = Object.values(errors)[0];
   if (first) throw new HttpError(400, first);
   const email = input.email.trim();
-  const bought = await ctx.square.hasPaidOrder(email);
+  // "Bought from us" needs proof the email is theirs: signed in as that Beard Buddy.
+  const theirs = await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
+    const id = await currentCustomer(sql, req);
+    if (!id) return false;
+    const { rows } = await sql.query<{ email: string }>("SELECT email FROM store_customers WHERE id = $1", [
+      id,
+    ]);
+    return rows[0]?.email.toLowerCase() === email.toLowerCase();
+  });
+  const bought = theirs && (await ctx.square.hasPaidOrder(email));
   await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
     const { rows } = await sql.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM store_reviews

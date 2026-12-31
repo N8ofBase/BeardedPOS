@@ -272,12 +272,12 @@ export const refundSale = defineHandler<RefundSaleInput, RefundResult>({
     for (const p of plan.payments) {
       const pay = await trx
         .selectFrom("payments")
-        .select(["provider_ref"])
+        .select(["provider_ref", "refunded_cents"])
         .where("id", "=", p.paymentId)
         .executeTakeFirstOrThrow();
       const ref =
         p.method === "card" && pay.provider_ref
-          ? (await terminal.refund(pay.provider_ref, p.amountCents)).refundRef
+          ? (await terminal.refund(pay.provider_ref, p.amountCents, pay.refunded_cents)).refundRef
           : null;
       await trx
         .insertInto("refund_payments")

@@ -7,7 +7,7 @@
 //   3. Beard Bucks rewards ($5 each), spread the same way
 // Discounts always lower the taxable amount. Tax is rounded once per sale, half up.
 import { AppError } from "./errors.ts";
-import { REWARD_CENTS, REWARD_NAME } from "./loyalty.ts";
+import { MIN_REWARD_ORDER_CENTS, REWARD_CENTS, REWARD_NAME } from "./loyalty.ts";
 import { assertCents } from "./money.ts";
 
 export interface TicketLine {
@@ -188,16 +188,19 @@ export function priceSale(input: PriceInput): PricedSale {
     });
   }
 
-  // 3. Beard Bucks rewards: $5 each, and each needs $5 left on the ticket to take off.
+  // 3. Beard Bucks rewards: $5 each, on tickets of $25 or more after the other discounts.
   if (!Number.isInteger(rewards) || rewards < 0) throw new TypeError("Bad reward count");
   if (rewards > 0) {
     const base = work.reduce((s, w) => s + w.net, 0);
+    if (base < MIN_REWARD_ORDER_CENTS)
+      throw new AppError(
+        "invalid",
+        `Beard Bucks work on tickets of $${MIN_REWARD_ORDER_CENTS / 100} or more, before tax. Take the reward off, or add to the ticket.`,
+      );
     if (rewards * REWARD_CENTS > base)
       throw new AppError(
         "invalid",
-        rewards === 1
-          ? "A Beard Bucks reward needs at least $5 on the ticket."
-          : `${rewards} Beard Bucks rewards need at least $${(rewards * REWARD_CENTS) / 100} on the ticket.`,
+        `${rewards} Beard Bucks rewards need at least $${(rewards * REWARD_CENTS) / 100} on the ticket.`,
       );
     const amt = rewards * REWARD_CENTS;
     const shares = allocate(

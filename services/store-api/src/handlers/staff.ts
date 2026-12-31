@@ -1,9 +1,9 @@
 // Behind the Beard: one-time-code sign-in for the team, and review moderation.
 import type { CodeResponse, ReviewAction, StaffReview } from "@bearded/store-core";
 import type { StoreConfig, StoreCtx } from "../context.ts";
-import { withBusiness } from "../db.ts";
+import { withBusiness, type Sql } from "../db.ts";
 import { asObject, HttpError, ok, type ApiRequest, type ApiResponse } from "../http.ts";
-import { CODE_MINUTES, issueCode, newToken, readEmail, sha256, useCode, wrongCode } from "./codes.ts";
+import { CODE_MINUTES, issueCodeQuietly, newToken, readEmail, sha256, useCode, wrongCode } from "./codes.ts";
 import { REVIEW_COLUMNS, toReview, type ReviewRow } from "./people.ts";
 
 export const STAFF_COOKIE = "bbg_staff";
@@ -23,8 +23,9 @@ export async function requestCode(ctx: StoreCtx, req: ApiRequest): Promise<ApiRe
   const sent: CodeResponse = { sent: true };
   if (!isStaffEmail(ctx.config, email)) return ok(sent);
   const code = await withBusiness(ctx.db, ctx.config.businessId, (sql) =>
-    issueCode(sql, "store_staff_codes", ctx.config.businessId, email),
+    issueCodeQuietly(sql, "store_staff_codes", ctx.config.businessId, email),
   );
+  if (!code) return ok(sent);
   await ctx.mailer.send(
     email,
     `Your Behind the Beard code: ${code}`,
@@ -45,27 +46,37 @@ export function sessionCookie(ctx: StoreCtx, token: string, maxAgeSeconds: numbe
   ].join("; ");
 }
 
-export async function signIn(ctx: StoreCtx, req: ApiRequest): Promise<ApiResponse> {
-  const body = asObject(req.body);
-  const email = readEmail(body);
+/** Starts a session and returns the response that sets its cookie. */
+export async function startStaffSession(
+  ctx: StoreCtx,
+  sql: Sql,
+  email: string,
+  deviceId: string | null,
+): Promise<ApiResponse> {
   const token = newToken();
-  // A wrong try must be counted even though sign-in fails, so the transaction returns the outcome
-  // and the error is thrown after it commits.
-  const signedIn = await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
-    if (!(await useCode(sql, "store_staff_codes", email, body.code))) return false;
-    await sql.query(
-      `INSERT INTO store_staff_sessions (business_id, email, token_hash, expires_at)
-       VALUES ($1, $2, $3, now() + make_interval(hours => $4))`,
-      [ctx.config.businessId, email, sha256(token), SESSION_HOURS],
-    );
-    return true;
-  });
-  if (!signedIn) throw wrongCode();
+  await sql.query(
+    `INSERT INTO store_staff_sessions (business_id, email, token_hash, expires_at, device_id)
+     VALUES ($1, $2, $3, now() + make_interval(hours => $4), $5)`,
+    [ctx.config.businessId, email, sha256(token), SESSION_HOURS, deviceId],
+  );
   return {
     status: 200,
     body: { email },
     headers: { "Set-Cookie": sessionCookie(ctx, token, SESSION_HOURS * 3600) },
   };
+}
+
+export async function signIn(ctx: StoreCtx, req: ApiRequest): Promise<ApiResponse> {
+  const body = asObject(req.body);
+  const email = readEmail(body);
+  // A wrong try must be counted even though sign-in fails, so the transaction returns the outcome
+  // and the error is thrown after it commits.
+  const signedIn = await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
+    if (!(await useCode(sql, "store_staff_codes", email, body.code))) return null;
+    return startStaffSession(ctx, sql, email, null);
+  });
+  if (!signedIn) throw wrongCode();
+  return signedIn;
 }
 
 /** The signed-in staff email, or a 401 that sends the screen back to sign-in. */
@@ -74,11 +85,17 @@ export async function requireStaff(ctx: StoreCtx, req: ApiRequest): Promise<stri
   const email =
     token &&
     (await withBusiness(ctx.db, ctx.config.businessId, async (sql) => {
-      const { rows } = await sql.query<{ email: string }>(
-        "SELECT email FROM store_staff_sessions WHERE token_hash = $1 AND expires_at > now()",
+      const { rows } = await sql.query<{ email: string; device_id: string | null }>(
+        "SELECT email, device_id FROM store_staff_sessions WHERE token_hash = $1 AND expires_at > now()",
         [sha256(token)],
       );
-      return rows[0]?.email;
+      const s = rows[0];
+      // Signed in with digits: removing the device in the register's Settings ends it.
+      if (s?.device_id) {
+        const device = await sql.query("SELECT 1 FROM pos_tablets WHERE id = $1", [s.device_id]);
+        if (!device.rows.length) return undefined;
+      }
+      return s?.email;
     }));
   // A staff member removed from the list loses access at once, even mid-session.
   if (!email || !isStaffEmail(ctx.config, email)) throw new HttpError(401, "Sign in to Behind the Beard.");

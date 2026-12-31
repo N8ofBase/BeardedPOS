@@ -8,6 +8,9 @@ import type { CustomerBucks } from "@bearded/api";
 import type { Account, OrderView, StaffBuddy } from "@bearded/store-core";
 import { migrate as migrateStore, withBusiness, type Database } from "../src/db.ts";
 import { joinAllBuddies } from "../src/loyalty.ts";
+import { closeStaleCheckouts } from "../src/checkouts.ts";
+import { SnapshotStore } from "../src/square/snapshot.ts";
+import { settleSquareAppRefund, settleWebRefund } from "../src/webRefunds.ts";
 import { storeSetup } from "../src/register-postgres.ts";
 import { creditSquareAppSale } from "../src/squareAppBucks.ts";
 import { loadSnapshot } from "../src/square/snapshot.ts";
@@ -275,5 +278,177 @@ describe("Square app sales", () => {
     expect(await credit(sale())).toBe("no_customer");
     expect(await credit(sale({ customer: { phone: null, email: "nobody@example.com" } }))).toBe("no_match");
     expect(await balance(c.id)).toBe(0);
+  });
+});
+
+/** The $25 game on the register's shelf (this register starts empty), costing $9. */
+async function shelfRanch(): Promise<string> {
+  const name = loadSnapshot().items.find((i) => i.variationId === RANCH)!.name;
+  const { rows } = await pg.query<{ id: string }>(
+    `WITH was AS (SELECT id FROM products WHERE business_id = $1 AND sku = 'RANCH-T'),
+          made AS (INSERT INTO products (business_id, name, sku, price_cents, cost_cents)
+                   SELECT $1, $2, 'RANCH-T', 2500, 900 WHERE NOT EXISTS (SELECT 1 FROM was) RETURNING id)
+     SELECT id FROM was UNION ALL SELECT id FROM made`,
+    [BIZ_A, name],
+  );
+  return rows[0]!.id;
+}
+
+describe("Bucks are spent once", () => {
+  /** A Square with real payment links: a deleted one can't be paid. */
+  function linkSquare() {
+    const deleted: string[] = [];
+    const paid = new Set<string>();
+    let links = 0;
+    let down = false;
+    const square = Object.assign(new SnapshotStore(), {
+      mode: "sandbox" as const,
+      createPaymentLink: async () => {
+        links++;
+        return { url: "https://pay", squareOrderId: `SQL${n}-${links}`, paymentLinkId: `PL${links}` };
+      },
+      orderPaid: async (id: string) => paid.has(id),
+      deletePaymentLink: async (id: string) => {
+        if (down) throw new Error("down");
+        deleted.push(id);
+      },
+    });
+    return { square, deleted, paid, setDown: (v: boolean) => (down = v) };
+  }
+  const age = (id: string) =>
+    pg.query("UPDATE store_orders SET created_at = now() - interval '25 hours' WHERE id = $1", [id]);
+  const statusOf = async (id: string) =>
+    (await pg.query<{ status: string }>("SELECT status FROM store_orders WHERE id = $1", [id])).rows[0]!
+      .status;
+  const start = async (s: TestStore, jar: Record<string, string>) => {
+    const r = await s.call(
+      "POST",
+      "/api/checkout",
+      { lines: [{ productId: RANCH, qty: 1 }], rewards: 1 },
+      jar,
+    );
+    return { status: r.status, id: (r.body as { orderId: string }).orderId };
+  };
+
+  it("switches an old payment page off before its Bucks come back", async () => {
+    const jar = await signInBuddy(store());
+    const f = linkSquare();
+    const s = store();
+    s.ctx.square = f.square;
+    const old = await start(s, jar);
+    await age(old.id);
+    // Square can't be reached: the page may still work, so the Bucks stay held.
+    f.setDown(true);
+    expect((await start(s, jar)).status).toBe(409);
+    expect(await statusOf(old.id)).toBe("open");
+    f.setDown(false);
+    expect((await start(s, jar)).status).toBe(200);
+    expect(f.deleted).toEqual(["PL1"]);
+    expect(await statusOf(old.id)).toBe("cancelled");
+  });
+
+  it("counts an old checkout that was paid after all", async () => {
+    const jar = await signInBuddy(store());
+    const f = linkSquare();
+    const s = store();
+    s.ctx.square = f.square;
+    const old = await start(s, jar);
+    const { rows } = await pg.query<{ q: string }>(
+      "SELECT square_order_id AS q FROM store_orders WHERE id = $1",
+      [old.id],
+    );
+    f.paid.add(rows[0]!.q);
+    await age(old.id);
+    await closeStaleCheckouts(s.ctx);
+    expect(await statusOf(old.id)).toBe("paid");
+    expect(f.deleted).toEqual([]);
+    expect((await account(s, jar)).balance).toBe(20); // 200 − 200 + 20 earned
+  });
+
+  it("keeps the counter from spending Bucks an open website checkout holds", async () => {
+    const s = store();
+    const address = email();
+    const jar = await signInBuddy(s, address);
+    const owner = await signInOwner(s);
+    await start(s, jar);
+    const customer = (await registerCustomer(address))!;
+    const bucks = await pos<CustomerBucks>(s, owner, "customerBucks", { customerId: customer.id });
+    expect(bucks).toMatchObject({ balance: 0, held: 200 });
+    const productId = await shelfRanch();
+    const res = await s.call(
+      "POST",
+      "/api/pos/call/startCheckout",
+      {
+        input: {
+          customerId: customer.id,
+          lines: [{ key: "1", productId, qty: 1 }],
+          discounts: [],
+          rewards: 1,
+        },
+      },
+      owner,
+    );
+    expect(res).toMatchObject({
+      status: 400,
+      body: { error: "They have 0 Beard Bucks, not enough for 200." },
+    });
+  });
+});
+
+describe("refunds made in Square", () => {
+  const inA = <T>(fn: Parameters<typeof withBusiness<T>>[2]) => withBusiness(db, BIZ_A, fn);
+  const lower = async (orderId: string) =>
+    (
+      await pg.query<{ cents: number; qty: number; cost: number }>(
+        `SELECT coalesce(sum(amount_cents), 0)::int AS cents, coalesce(sum(qty), 0)::int AS qty,
+                coalesce(sum(cost_cents), 0)::int AS cost FROM web_refund_lines WHERE order_id = $1`,
+        [orderId],
+      )
+    ).rows[0]!;
+
+  it("takes back a website order's Bucks and royalties in step, once, and returns the reward at the end", async () => {
+    const s = store();
+    await shelfRanch();
+    const jar = await signInBuddy(s);
+    const r = await s.call(
+      "POST",
+      "/api/checkout",
+      { lines: [{ productId: RANCH, qty: 2 }], rewards: 1 },
+      jar,
+    );
+    const { orderId } = r.body as { orderId: string };
+    await s.call("POST", `/api/checkout-preview/${orderId}/pay`, {});
+    expect((await account(s, jar)).balance).toBe(45); // $50 − $5
+    // Square's total has tax and shipping in it: half of it back is half the games' price.
+    const half = { paidCents: 6000, refundedCents: 3000 };
+    expect(await inA((sql) => settleWebRefund(sql, orderId, half))).toBe(true);
+    expect(await inA((sql) => settleWebRefund(sql, orderId, half))).toBe(false);
+    expect((await account(s, jar)).balance).toBe(22);
+    expect(await lower(orderId)).toMatchObject({ cents: 2250, qty: 0 });
+    const all = { paidCents: 6000, refundedCents: 6000 };
+    expect(await inA((sql) => settleWebRefund(sql, orderId, all))).toBe(true);
+    expect((await account(s, jar)).balance).toBe(200); // as if it never happened
+    expect(await lower(orderId)).toMatchObject({ cents: 4500, qty: 2, cost: 1800 });
+  });
+
+  it("takes back Bucks from a refunded Square app sale, once", async () => {
+    const address = email();
+    const { id } = await addCustomer({ name: "App Refund", email: address });
+    const sale: SquareAppSale = {
+      orderId: `APPR${n}`,
+      paymentIds: [],
+      notes: [],
+      netCents: 4000,
+      customer: { email: address, phone: null },
+    };
+    await inA((sql) => creditSquareAppSale(sql, BIZ_A, sale, "2026-12-01"));
+    const back = { paidCents: 4300, refundedCents: 4300 };
+    expect(await inA((sql) => settleSquareAppRefund(sql, BIZ_A, sale, back))).toBe(true);
+    expect(await inA((sql) => settleSquareAppRefund(sql, BIZ_A, sale, back))).toBe(false);
+    const { rows } = await pg.query<{ b: number }>(
+      "SELECT sum(bucks)::int AS b FROM loyalty_ledger WHERE customer_id = $1",
+      [id],
+    );
+    expect(rows[0]!.b).toBe(0);
   });
 });

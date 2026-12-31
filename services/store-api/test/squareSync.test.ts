@@ -289,6 +289,33 @@ describe("the Square sync", () => {
     expect(await sendStockToSquare(store.ctx)).toBe(0);
   });
 
+  it("sends each change under its own key, so a lost answer can't count a sale twice", async () => {
+    await sync(true);
+    const [p] = await rows<{ id: string }>("SELECT id FROM products WHERE square_variation_id = 'V1'");
+    const PATH = "POST /v2/inventory/changes/batch-create";
+    const sell = async () => {
+      const s = await call<CheckoutResult>("startCheckout", {
+        customerId: null,
+        lines: [{ key: "1", productId: p!.id, qty: 1 }],
+        discounts: [],
+      });
+      await call("payCash", { saleId: s.saleId, amountCents: s.totalCents, tenderedCents: s.totalCents });
+    };
+    const keys = () =>
+      square.calls
+        .filter((c) => c.key === PATH)
+        .map((c) => (c.body as { idempotency_key: string }).idempotency_key);
+    square.calls.length = 0;
+    square.fail.add(PATH);
+    await sell();
+    const first = keys()[0];
+    square.fail.clear();
+    square.calls.length = 0;
+    await sell();
+    expect(new Set(keys()).size).toBe(2);
+    expect(keys()).toContain(first);
+  });
+
   it("doesn't send stock for an item Square doesn't count", async () => {
     square.catalog[1] = item("I1", shelfName, [variation("V1", { price_money: { amount: 3100 } })]);
     await sync(true);

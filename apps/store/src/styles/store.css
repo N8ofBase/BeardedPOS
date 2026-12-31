@@ -2310,3 +2310,11 @@ body {
     max-width: 200px;
   }
 }
+
+/* Behind the Beard: choosing digits on a new device. */
+.digit-setup {
+  margin: 8px 0 28px;
+}
+.digit-setup .row {
+  margin-top: 14px;
+}

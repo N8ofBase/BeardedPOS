@@ -2,7 +2,7 @@
 // SDK. The access token comes from the server's environment and never reaches the browser.
 import { createHash } from "node:crypto";
 import { REWARD_NAME, type SquareCatalog, type SquareItem } from "@bearded/store-core";
-import type { SquareAppSale, SquareStore } from "./types.ts";
+import type { OrderMoney, SquareAppSale, SquareStore } from "./types.ts";
 
 export const SQUARE_VERSION = "2024-12-18";
 export const SQUARE_URLS = {
@@ -179,7 +179,7 @@ export class SquareApiStore implements SquareStore {
     if (opts.locationId) this.location = Promise.resolve(opts.locationId);
   }
 
-  async call<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
+  async call<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
     const res = await this.fetchFn(`${this.base}${path}`, {
       method,
       headers: {
@@ -351,6 +351,39 @@ export class SquareApiStore implements SquareStore {
       `/v2/orders/${encodeURIComponent(squareOrderId)}`,
     );
     return !!r.order && orderIsPaid(r.order);
+  }
+
+  async deletePaymentLink(paymentLinkId: string): Promise<void> {
+    try {
+      await this.call("DELETE", `/v2/online-checkout/payment-links/${encodeURIComponent(paymentLinkId)}`);
+    } catch (e) {
+      if (!(e instanceof SquareApiError && e.status === 404)) throw e;
+    }
+  }
+
+  async orderMoney(squareOrderId: string): Promise<OrderMoney> {
+    const { order } = await this.call<{ order?: AppOrder }>(
+      "GET",
+      `/v2/orders/${encodeURIComponent(squareOrderId)}`,
+    );
+    const out = { paidCents: 0, refundedCents: 0 };
+    for (const t of order?.tenders ?? []) {
+      if (!t.id) continue;
+      const { payment } = await this.call<{
+        payment?: { amount_money?: Money; total_money?: Money; refunded_money?: Money };
+      }>("GET", `/v2/payments/${encodeURIComponent(t.id)}`);
+      out.paidCents += payment?.total_money?.amount ?? payment?.amount_money?.amount ?? 0;
+      out.refundedCents += payment?.refunded_money?.amount ?? 0;
+    }
+    return out;
+  }
+
+  async paymentOrder(paymentId: string): Promise<string | null> {
+    const r = await this.call<{ payment?: { order_id?: string } }>(
+      "GET",
+      `/v2/payments/${encodeURIComponent(paymentId)}`,
+    );
+    return r.payment?.order_id ?? null;
   }
 
   async appSale(squareOrderId: string): Promise<SquareAppSale | null> {

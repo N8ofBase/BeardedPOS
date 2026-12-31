@@ -626,6 +626,22 @@ export interface WebSaleLinesTable {
   updated_at: UpdatedAt;
 }
 
+/** Money given back on website orders, by line. */
+export interface WebRefundLinesTable {
+  id: Generated<string>;
+  business_id: string;
+  order_id: string;
+  position: number;
+  product_id: string;
+  qty: number;
+  amount_cents: number;
+  cost_cents: number;
+  refunded_at: Date;
+  is_demo: Generated<boolean>;
+  created_at: CreatedAt;
+  updated_at: UpdatedAt;
+}
+
 export interface DB {
   businesses: BusinessesTable;
   locations: LocationsTable;
@@ -667,6 +683,7 @@ export interface DB {
   royalty_payees: RoyaltyPayeesTable;
   game_royalties: GameRoyaltiesTable;
   web_sale_lines: WebSaleLinesTable;
+  web_refund_lines: WebRefundLinesTable;
 }
 
 export type Business = Selectable<BusinessesTable>;

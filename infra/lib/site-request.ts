@@ -1,6 +1,17 @@
 // The CloudFront Function in front of the store site (cloudfront-js-2.0, so plain ES5-style code).
 
 /**
+ * On every /api request: writes the visitor's address into a header the store's rate limits read
+ * (services/store-api/src/rateLimit.ts), over anything the visitor put there.
+ */
+export const API_REQUEST_CODE = `
+function handler(event) {
+  var req = event.request;
+  req.headers["x-bbg-viewer-ip"] = { value: event.viewer.ip };
+  return req;
+}`;
+
+/**
  * With a canonical host (the shop's own domain, once it's live), every other name (www, the
  * prismcortex.net one) gets a 301 to the same page there. Old Squarespace addresses get a 301 to
  * their new pages; any other path without a file extension

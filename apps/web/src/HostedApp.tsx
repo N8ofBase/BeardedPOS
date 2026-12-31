@@ -5,17 +5,34 @@ import type { Me } from "@bearded/api";
 import { can } from "@bearded/core";
 import { createHttpApi, posFetch, SignedOutError } from "./api/http.ts";
 import { EmailSignIn } from "./auth/EmailSignIn.tsx";
-import { MyPinButton } from "./auth/PinSettings.tsx";
+import { DeviceSetup, MyPinButton } from "./auth/PinSettings.tsx";
 import { PinSignIn, type TabletInfo } from "./auth/PinSignIn.tsx";
 import { AdminShell } from "./layout/AdminShell.tsx";
 import { useSquareAutoSync } from "./pages/settings/SquareSection.tsx";
 import { SessionContext } from "./session.tsx";
 
+// "Not now" lasts until the tab closes: coming back from the Square app reloads the page mid-sale.
+const LATER = "bearded.device-setup-later";
+function askedToWait(): boolean {
+  try {
+    return sessionStorage.getItem(LATER) === "1";
+  } catch {
+    return false;
+  }
+}
+function rememberToWait(): void {
+  try {
+    sessionStorage.setItem(LATER, "1");
+  } catch {
+    // Private mode: it asks again after a reload.
+  }
+}
+
 const NO_TABLET: TabletInfo = { tablet: null, staff: [] };
 
 /**
- * The register on the store's server: staff sign in with an email code or, on a tablet an owner or
- * manager has set up, with their name and PIN. Every call goes over HTTPS.
+ * The register on the store's server: each device is set up once after an email code, and from then on
+ * staff sign in on it with their name and PIN. Every call goes over HTTPS.
  */
 export function HostedApp() {
   const queryClient = useQueryClient();
@@ -55,6 +72,7 @@ export function HostedApp() {
       }
     },
   });
+  const [setupLater, setSetupLater] = useState(askedToWait);
   const [useEmail, setUseEmail] = useState(false);
   const onTablet = !!tablet.data?.tablet;
 
@@ -113,6 +131,33 @@ export function HostedApp() {
       />
     );
   }
+
+  // First time on this device: choose digits once, and email codes are done with here.
+  const needsSetup =
+    tablet.isSuccess &&
+    !onTablet &&
+    !setupLater &&
+    (me.data.staff.role === "owner" || me.data.staff.role === "manager");
+  if (needsSetup)
+    return (
+      <SessionContext.Provider
+        value={{
+          api,
+          me: me.data,
+          switchRole: () => void signOut(),
+          resetDemo: async () => {},
+          hosted: true,
+        }}
+      >
+        <DeviceSetup
+          onDone={() => void tablet.refetch()}
+          onLater={() => {
+            setSetupLater(true);
+            rememberToWait();
+          }}
+        />
+      </SessionContext.Provider>
+    );
 
   return (
     <SessionContext.Provider
